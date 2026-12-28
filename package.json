@@ -5,14 +5,54 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
+  "main": "electron/main.mjs",
   "scripts": {
     "dev": "vite",
     "start": "node server/standalone.mjs",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "icon:gen": "node scripts/generate-icon.mjs",
+    "desktop": "npm run build && npm run icon:gen && electron .",
+    "dist:win": "npm run build && npm run icon:gen && electron-builder --win nsis --publish never",
     "replica:check": "node scripts/replica-check.mjs",
     "release": "npm run build && npm test && npm run replica:check"
+  },
+  "build": {
+    "appId": "com.cadence.player",
+    "productName": "Cadence",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "server/standalone.mjs",
+      "electron/**/*",
+      "build/icon.png",
+      "LICENSE"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Cadence-Setup-${version}.exe"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Cadence",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    }
   },
   "dependencies": {
     "lucide-react": "^0.511.0",
@@ -24,6 +64,8 @@
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.5.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
     "tailwindcss": "^4.1.7",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",

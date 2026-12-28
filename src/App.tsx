@@ -8,6 +8,7 @@ import { EqPopover } from './components/EqPopover';
 import { InlineStageLyrics } from './components/InlineStageLyrics';
 import { LiveDockBadge } from './components/LiveDockBadge';
 import { LyricsOverlay } from './components/LyricsOverlay';
+import { OnboardingModal } from './components/OnboardingModal';
 import { PlaylistsModal } from './components/PlaylistsModal';
 import { QuickGridPicker } from './components/QuickGridPicker';
 import { QueueSidebar } from './components/QueueSidebar';
@@ -57,6 +58,7 @@ const OFFSETS_KEY = 'cadence.lyricOffsets.v1';
 const SAVED_VIDEOS_KEY = 'cadence.savedVideos.v1';
 const STICKERS_KEY = 'cadence.stickers.v1';
 const PLAYLISTS_KEY = 'cadence.playlists.v1';
+const ONBOARDED_KEY = 'cadence.onboarded.v1';
 
 function loadSettings(): PlayerSettings {
   try {
@@ -142,6 +144,13 @@ export function App() {
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [gridPickerOpen, setGridPickerOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(() => {
+    try {
+      return localStorage.getItem(ONBOARDED_KEY) !== '1';
+    } catch {
+      return false;
+    }
+  });
   const [lyricsFullscreen, setLyricsFullscreen] = useState(false);
   const [globalDrag, setGlobalDrag] = useState(false);
 
@@ -953,7 +962,8 @@ export function App() {
       eqOpen ||
       playlistsOpen ||
       gridPickerOpen ||
-      shortcutsOpen;
+      shortcutsOpen ||
+      onboardingOpen;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -966,6 +976,14 @@ export function App() {
         setSourceMenuOpen(false);
         setGridPickerOpen(false);
         setShortcutsOpen(false);
+        if (onboardingOpen) {
+          try {
+            localStorage.setItem(ONBOARDED_KEY, '1');
+          } catch {
+            // ignore
+          }
+          setOnboardingOpen(false);
+        }
         setLyricsFullscreen(false);
         if (settings.lyricsEnabled) updateSettings({ lyricsEnabled: false });
         if (settings.clearDesk) updateSettings({ clearDesk: false });
@@ -1028,6 +1046,7 @@ export function App() {
     playlistsOpen,
     gridPickerOpen,
     shortcutsOpen,
+    onboardingOpen,
     handleTogglePlay,
     handleNext,
     handlePrev,
@@ -1612,6 +1631,10 @@ export function App() {
         onTogglePlatformLink={handleTogglePlatformLink}
         onOpenVideoSwitcher={() => setVideoSwitcherOpen(true)}
         onOpenPlaylists={() => setPlaylistsOpen(true)}
+        onReplayOnboarding={() => {
+          setSettingsOpen(false);
+          setOnboardingOpen(true);
+        }}
         onAddBuiltinSticker={handleAddBuiltinSticker}
         onUploadStickerPhoto={handleUploadStickerPhoto}
         onClearStickers={() => {
@@ -1702,11 +1725,40 @@ export function App() {
 
             <div className="text-[11px] text-white/50 flex items-center justify-between pt-1">
               <span>MIT License · Built for desktop & fullscreen screens</span>
-              <span className="text-white/65">Drop MP3/FLAC/MP4 anywhere</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  setOnboardingOpen(true);
+                }}
+                style={{ color: accentHex }}
+                className="font-semibold hover:underline"
+              >
+                Replay Setup Guide
+              </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* First-Run Interactive Onboarding Tutorial */}
+      <OnboardingModal
+        open={onboardingOpen}
+        settings={settings}
+        accentHex={accentHex}
+        onUpdate={updateSettings}
+        onTogglePlatformLink={handleTogglePlatformLink}
+        onFinish={(nextAction) => {
+          try {
+            localStorage.setItem(ONBOARDED_KEY, '1');
+          } catch {
+            // ignore
+          }
+          setOnboardingOpen(false);
+          if (nextAction === 'search') setSearchOpen(true);
+          if (nextAction === 'playlists') setPlaylistsOpen(true);
+        }}
+      />
 
       {/* Non-blocking live Toast Feedback */}
       {toastMsg && (

@@ -521,7 +521,7 @@ function serveFile(filePath, req, res) {
   stream.pipe(res);
 }
 
-function handleStatic(parsed, req, res) {
+function handleStatic(parsed, req, res, distDir, indexHtml) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.statusCode = 405;
     res.end('Method not allowed');
@@ -538,9 +538,9 @@ function handleStatic(parsed, req, res) {
   }
 
   const relPath = decodedPath.replace(/^\/+/, '');
-  const candidate = path.resolve(DIST_DIR, relPath);
+  const candidate = path.resolve(distDir, relPath);
 
-  if (candidate !== DIST_DIR && !candidate.startsWith(DIST_DIR + path.sep)) {
+  if (candidate !== distDir && !candidate.startsWith(distDir + path.sep)) {
     res.statusCode = 403;
     res.end('Forbidden');
     return;
@@ -563,8 +563,8 @@ function handleStatic(parsed, req, res) {
     // Fall through to SPA fallback.
   }
 
-  if (fs.existsSync(INDEX_HTML)) {
-    serveFile(INDEX_HTML, req, res);
+  if (fs.existsSync(indexHtml)) {
+    serveFile(indexHtml, req, res);
     return;
   }
 
@@ -573,26 +573,53 @@ function handleStatic(parsed, req, res) {
   res.end('Cadence build missing. Run "npm run build" first.');
 }
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const parsed = new URL(req.url ?? '/', `http://localhost:${PORT}`);
-    if (parsed.pathname.startsWith('/api/')) {
-      await handleApi(parsed, res);
-      return;
-    }
-    handleStatic(parsed, req, res);
-  } catch {
-    if (!res.headersSent) {
-      res.statusCode = 500;
-      res.end('Internal server error');
-    }
-  }
-});
+export function startCadenceServer(options = {}) {
+  const port = options.port ?? PORT;
+  const host = options.host ?? HOST;
+  const distDir = path.resolve(options.distDir ?? DIST_DIR);
+  const indexHtml = path.join(distDir, 'index.html');
+  const silent = Boolean(options.silent);
 
-server.listen(PORT, HOST, () => {
-  const displayHost = HOST && HOST !== '0.0.0.0' && HOST !== '::' ? HOST : 'localhost';
-  console.log(`Cadence v1.0.0 running at http://${displayHost}:${PORT}`);
-  if (!fs.existsSync(INDEX_HTML)) {
-    console.warn('Warning: dist/index.html not found. Run "npm run build" before opening the app.');
-  }
-});
+  const server = http.createServer(async (req, res) => {
+    try {
+      const addr = server.address();
+      const activePort = typeof addr === 'object' && addr ? addr.port : port;
+      const parsed = new URL(req.url ?? '/', `http://localhost:${activePort}`);
+      if (parsed.pathname.startsWith('/api/')) {
+        await handleApi(parsed, res);
+        return;
+      }
+      handleStatic(parsed, req, res, distDir, indexHtml);
+    } catch {
+      if (!res.headersSent) {
+        res.statusCode = 500;
+        res.end('Internal server error');
+      }
+    }
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      const addr = server.address();
+      const activePort = typeof addr === 'object' && addr ? addr.port : port;
+      const displayHost = host && host !== '0.0.0.0' && host !== '::' ? host : 'localhost';
+      const url = `http://${displayHost}:${activePort}`;
+      if (!silent) {
+        console.log(`Cadence v1.0.0 running at ${url}`);
+        if (!fs.existsSync(indexHtml)) {
+          console.warn('Warning: dist/index.html not found. Run "npm run build" before opening the app.');
+        }
+      }
+      resolve({ server, port: activePort, url });
+    });
+  });
+}
+
+const isDirectEntry =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectEntry) {
+  void startCadenceServer();
+}

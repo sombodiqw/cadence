@@ -10,9 +10,16 @@ Cadence is a standalone local-first web music player with Liquid Glass themes, b
 - **Live Music-Video Wallpapers** — Search and play matching music videos as full-bleed background wallpapers (`V`).
 - **Universal Search & Playlist Importer** — Search across YouTube, Spotify, Deezer, Apple Music, and local audio files (`/`), or import public playlists from YouTube, YouTube Music, Spotify, and Deezer URLs (`P`).
 - **Synced Lyrics** — Time-synced lyrics overlay with fullscreen toggle (`L`).
+- **First-Run Setup Guide** — Interactive 4-step walkthrough on first launch to pick a starter layout, link streaming platforms, style themes & glowing sides, and learn shortcuts (replayable anytime from Settings or `?`).
 - **10-Band EQ & DSP FX** — Built-in 10-band graphic equalizer with presets and real-time audio processing.
 
 ## Quick Start
+
+### Windows Installer (Recommended — No Node.js Required)
+
+Run **`release/Cadence-Setup-1.0.0.exe`** to install Cadence as a native Windows desktop app with Start Menu & Desktop shortcuts and an uninstaller.
+
+### Standalone Web Mode (Windows / macOS / Linux)
 
 Requires **Node.js 18+** (uses built-in `fetch`; no extra runtime dependencies).
 
@@ -75,6 +82,7 @@ PORT=8080 npm start
 | `npm test` | Run unit tests with Vitest |
 | `npm run replica:check` | Run WCAG contrast, feature parity, and brand hygiene checks |
 | `npm run release` | Run full build, test suite, and release verification checks |
+| `npm run dist:win` | Build Windows NSIS desktop installer (`release/Cadence-Setup-1.0.0.exe`) |
 
 ## Standalone Server API
 

@@ -47,6 +47,7 @@ interface Props {
   onTogglePlatformLink: (id: 'spotify' | 'youtube' | 'apple' | 'soundcloud' | 'amazon') => void;
   onOpenVideoSwitcher: () => void;
   onOpenPlaylists: () => void;
+  onReplayOnboarding?: () => void;
   onAddBuiltinSticker: (label: string, imageUrl: string) => void;
   onUploadStickerPhoto: (file: File) => void;
   onClearStickers: () => void;
@@ -155,6 +156,7 @@ export function SettingsDrawer({
   onTogglePlatformLink,
   onOpenVideoSwitcher,
   onOpenPlaylists,
+  onReplayOnboarding,
   onAddBuiltinSticker,
   onUploadStickerPhoto,
   onClearStickers,
@@ -914,13 +916,24 @@ export function SettingsDrawer({
                     <span className="inline-flex items-center gap-1"><kbd className="kbd-cap">/</kbd> Search</span>
                     <span className="inline-flex items-center gap-1"><kbd className="kbd-cap">?</kbd> Help</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={onResetAll}
-                    className="rounded-xl border border-rose-400/35 bg-rose-500/10 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition"
-                  >
-                    Reset All Settings to Defaults
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {onReplayOnboarding && (
+                      <button
+                        type="button"
+                        onClick={onReplayOnboarding}
+                        className="rounded-xl border border-white/16 bg-white/[0.06] py-2 text-xs font-semibold text-white/90 hover:bg-white/14 transition"
+                      >
+                        Replay Setup Guide
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={onResetAll}
+                      className="rounded-xl border border-rose-400/35 bg-rose-500/10 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition"
+                    >
+                      Reset All Settings
+                    </button>
+                  </div>
                 </div>
               </>
             )}
