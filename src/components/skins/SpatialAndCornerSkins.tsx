@@ -157,6 +157,7 @@ export function SpotlightSkin(props: SkinProps) {
             smartLoading={props.smartLoading}
             onSelectTrack={props.onSelectTrack}
             onShuffleQueue={props.onShuffleQueue}
+            onClearQueue={props.onClearQueue}
             onOpenImport={props.onOpenSearch}
             onToggleSmartShuffle={props.onToggleSmartShuffle}
             onRefreshSmartQueue={props.onRefreshSmartQueue}
@@ -333,6 +334,7 @@ export function VisionSkin(props: SkinProps) {
               smartLoading={props.smartLoading}
               onSelectTrack={props.onSelectTrack}
               onShuffleQueue={props.onShuffleQueue}
+            onClearQueue={props.onClearQueue}
               onOpenImport={props.onOpenSearch}
               onToggleSmartShuffle={props.onToggleSmartShuffle}
               onRefreshSmartQueue={props.onRefreshSmartQueue}

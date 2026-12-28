@@ -923,18 +923,33 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
           <h3 className="text-sm font-semibold text-white">Up Next</h3>
           <p className="text-xs text-white/50">{tracks.length} {tracks.length === 1 ? 'track' : 'tracks'} in PC queue</p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            send({ type: 'shuffleQueue' });
-            showToast('Queue shuffled');
-          }}
-          disabled={tracks.length < 2}
-          className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-xs font-medium text-white/80 transition hover:bg-white/[0.1] active:scale-95 disabled:opacity-35"
-        >
-          <Shuffle className="h-3.5 w-3.5" />
-          Shuffle Queue
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              send({ type: 'shuffleQueue' });
+              showToast('Queue shuffled');
+            }}
+            disabled={tracks.length < 2}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-xs font-medium text-white/80 transition hover:bg-white/[0.1] active:scale-95 disabled:opacity-35"
+          >
+            <Shuffle className="h-3.5 w-3.5" />
+            Shuffle
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              send({ type: 'clearQueue' });
+              showToast('Queue cleared');
+            }}
+            disabled={tracks.length === 0}
+            aria-label="Clear queue"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-white/[0.05] px-3 text-xs font-medium text-rose-200/85 transition hover:bg-rose-500/15 active:scale-95 disabled:opacity-35"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            Clear
+          </button>
+        </div>
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 pb-6">

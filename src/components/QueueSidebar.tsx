@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Shuffle,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { AppLanguage, MusicSource, Track } from '../types';
@@ -24,6 +25,7 @@ interface Props {
   smartLoading?: boolean;
   onSelectTrack: (id: string) => void;
   onShuffleQueue: () => void;
+  onClearQueue?: () => void;
   onOpenImport: () => void;
   onToggleSmartShuffle?: () => void;
   onRefreshSmartQueue?: () => void;
@@ -43,6 +45,7 @@ export function QueueSidebar({
   smartLoading = false,
   onSelectTrack,
   onShuffleQueue,
+  onClearQueue,
   onOpenImport,
   onToggleSmartShuffle,
   onRefreshSmartQueue,
@@ -265,6 +268,18 @@ export function QueueSidebar({
           >
             <Shuffle className="h-3.5 w-3.5" />
           </button>
+          {onClearQueue && (
+            <button
+              type="button"
+              onClick={onClearQueue}
+              disabled={tracks.length === 0}
+              aria-label="Clear queue"
+              title="Clear queue"
+              className="h-7 w-7 rounded-full flex items-center justify-center text-white/65 hover:text-rose-300 hover:bg-white/10 transition disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenImport}

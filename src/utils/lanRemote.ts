@@ -36,6 +36,7 @@ export type LanCommandType =
   | 'playNext'
   | 'addToQueue'
   | 'removeTrack'
+  | 'clearQueue'
   | 'shuffleQueue'
   | 'toggleLike'
   | 'toggleRepeat'

@@ -4,6 +4,7 @@ import { audioEngine } from './audio/AudioEngine';
 import { BackdropCanvas } from './components/BackdropCanvas';
 import { CadenceLogo } from './components/BrandIcons';
 import { EdgeLightCanvas } from './components/EdgeLightCanvas';
+import { ElectronYouTubeWallpaper } from './components/ElectronYouTubeWallpaper';
 import { EmptyStage } from './components/EmptyStage';
 import { EqPopover } from './components/EqPopover';
 import { InlineStageLyrics } from './components/InlineStageLyrics';
@@ -2315,6 +2316,8 @@ export function App() {
 
   const activeYouTubeId = usingYtAudioFallback ? ytAudioFallbackId : ytWallpaperVideoId;
   const ytStageMode: 'track' | 'wallpaper' = usingYtAudioFallback ? 'track' : 'wallpaper';
+  // In Electron Desktop, official YouTube clips (even embed-restricted VEVO/label videos) play muted via <webview>
+  const useElectronYtWallpaper = Boolean(isDesktop && !usingYtAudioFallback && ytWallpaperVideoId);
   const ytVideoVisible =
     Boolean(activeYouTubeId) &&
     settings.videoEnabled &&
@@ -2417,6 +2420,7 @@ export function App() {
     handlePlayNext,
     handleAddToQueue,
     handleRemoveTrackFromQueue: (_id: string) => {},
+    handleClearQueue: () => {},
     handleShuffleQueue,
     handleToggleLike,
     handleToggleRepeat,
@@ -2476,6 +2480,9 @@ export function App() {
             break;
           case 'removeTrack':
             if (typeof p.id === 'string') h.handleRemoveTrackFromQueue(p.id);
+            break;
+          case 'clearQueue':
+            h.handleClearQueue();
             break;
           case 'shuffleQueue':
             h.handleShuffleQueue();
@@ -2725,6 +2732,31 @@ export function App() {
     [tracks, activeId, isPlaying, selectAndPlay],
   );
 
+  const handleClearQueue = useCallback(() => {
+    resolveAbortRef.current?.abort();
+    audioEngine.stop();
+    ytStageRef.current?.pause();
+    if (isDesktop) {
+      loadedDesktopYtIdRef.current = null;
+      void desktopBridge.ytAudioStop();
+    }
+    audioEngine.setExternalTelemetry(null);
+    for (const u of objectUrlsRef.current) {
+      URL.revokeObjectURL(u);
+    }
+    objectUrlsRef.current = [];
+    activeIdRef.current = '';
+    setTracks([]);
+    setActiveId('');
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setActiveVideo(null);
+    setMatchedVideos([]);
+    setYtAudioFallbackId(null);
+    setDesktopYtFailedId(null);
+    showToast('Queue cleared');
+  }, [isDesktop, showToast]);
+
   const handleToggleSmartShuffle = useCallback(() => {
     const next = !settings.smartShuffle;
     updateSettings({ smartShuffle: next });
@@ -2823,6 +2855,7 @@ export function App() {
     onOpenSearch: () => setSearchOpen(true),
     onOpenSettings: () => setSettingsOpen(true),
     onShuffleQueue: handleShuffleQueue,
+    onClearQueue: handleClearQueue,
     lyricOffsetMs: activeOffsetMs,
     lyricsColorHex,
     onChangeLyricsStyle: (s) => updateSettings({ lyricsStyle: s }),
@@ -2877,6 +2910,7 @@ export function App() {
     handlePlayNext,
     handleAddToQueue,
     handleRemoveTrackFromQueue,
+    handleClearQueue,
     handleShuffleQueue,
     handleToggleLike,
     handleToggleRepeat,
@@ -2957,8 +2991,25 @@ export function App() {
         getMetrics={getMetrics}
       />
 
-      {/* Muted YouTube wallpaper fallback (when direct /api/video-stream returns 403) OR last-resort YT audio fallback */}
-      {activeYouTubeId && (
+      {/* Desktop Electron muted YouTube watch <webview> — plays official VEVO/label clips without embed 101/150 blocks */}
+      {useElectronYtWallpaper && ytWallpaperVideoId && (
+        <ElectronYouTubeWallpaper
+          videoId={ytWallpaperVideoId}
+          visible={ytVideoVisible}
+          isPlaying={!settings.videoPauseOnAudioPause || isPlaying}
+          playbackRate={settings.fxSpeed}
+          dim={settings.videoDim}
+          blurPx={settings.videoBlur}
+          syncTimeSec={
+            activeTrack.youtubeVideoId && activeVideo?.youtubeVideoId === activeTrack.youtubeVideoId
+              ? currentTime
+              : undefined
+          }
+        />
+      )}
+
+      {/* Muted YouTube wallpaper fallback (browser mode) OR last-resort YT audio fallback */}
+      {activeYouTubeId && !useElectronYtWallpaper && (
         <YouTubeStage
           ref={ytStageRef}
           videoId={activeYouTubeId}
@@ -3398,6 +3449,7 @@ export function App() {
                 setQueueDrawerOpen(false);
               }}
               onShuffleQueue={handleShuffleQueue}
+              onClearQueue={handleClearQueue}
               onOpenImport={() => {
                 setQueueDrawerOpen(false);
                 setSearchOpen(true);

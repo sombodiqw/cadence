@@ -776,7 +776,30 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
     },
+  });
+
+  // Restrict embedded wallpaper <webview> strictly to muted YouTube watch URLs
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    delete webPreferences.preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    const target = String(params?.src || '');
+    if (target === 'about:blank') return;
+    try {
+      const parsed = new URL(target);
+      const host = parsed.hostname.toLowerCase();
+      const isYt = host === 'www.youtube.com' || host === 'youtube.com';
+      const v = parsed.searchParams.get('v') || '';
+      if (isYt && parsed.pathname === '/watch' && /^[a-zA-Z0-9_-]{6,16}$/.test(v)) {
+        return;
+      }
+    } catch {
+      // fall through
+    }
+    event.preventDefault();
   });
 
   Menu.setApplicationMenu(null);
@@ -892,6 +915,25 @@ if (!singleInstance) {
   });
 
   app.whenReady().then(() => {
+    app.on('web-contents-created', (_event, contents) => {
+      if (contents.getType() !== 'webview') return;
+      contents.setAudioMuted(true);
+      contents.setUserAgent(getChromeUserAgent());
+      contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      contents.on('will-navigate', (ev, navUrl) => {
+        try {
+          const parsed = new URL(navUrl);
+          const host = parsed.hostname.toLowerCase();
+          if ((host === 'www.youtube.com' || host === 'youtube.com') && parsed.pathname === '/watch') {
+            return;
+          }
+        } catch {
+          // block
+        }
+        ev.preventDefault();
+      });
+    });
+
     loadDesktopSettings();
     registerIpcHandlers();
     syncGlobalMediaKeys();

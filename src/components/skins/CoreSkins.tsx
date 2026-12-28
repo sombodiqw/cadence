@@ -41,6 +41,7 @@ export interface SkinProps {
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onShuffleQueue: () => void;
+  onClearQueue?: () => void;
   smartShuffle?: boolean;
   smartLoading?: boolean;
   onToggleSmartShuffle?: () => void;
@@ -251,6 +252,7 @@ export function AlbumsSkin(props: SkinProps) {
               smartLoading={props.smartLoading}
               onSelectTrack={props.onSelectTrack}
               onShuffleQueue={props.onShuffleQueue}
+              onClearQueue={props.onClearQueue}
               onOpenImport={props.onOpenSearch}
               onToggleSmartShuffle={props.onToggleSmartShuffle}
               onRefreshSmartQueue={props.onRefreshSmartQueue}
@@ -407,6 +409,7 @@ export function ArcSkin(props: SkinProps) {
               smartLoading={props.smartLoading}
               onSelectTrack={props.onSelectTrack}
               onShuffleQueue={props.onShuffleQueue}
+              onClearQueue={props.onClearQueue}
               onOpenImport={props.onOpenSearch}
               onToggleSmartShuffle={props.onToggleSmartShuffle}
               onRefreshSmartQueue={props.onRefreshSmartQueue}
@@ -579,6 +582,7 @@ export function PearlSkin(props: SkinProps) {
               smartLoading={props.smartLoading}
               onSelectTrack={props.onSelectTrack}
               onShuffleQueue={props.onShuffleQueue}
+              onClearQueue={props.onClearQueue}
               onOpenImport={props.onOpenSearch}
               onToggleSmartShuffle={props.onToggleSmartShuffle}
               onRefreshSmartQueue={props.onRefreshSmartQueue}
@@ -721,6 +725,7 @@ export function DialSkin(props: SkinProps) {
               smartLoading={props.smartLoading}
               onSelectTrack={props.onSelectTrack}
               onShuffleQueue={props.onShuffleQueue}
+              onClearQueue={props.onClearQueue}
               onOpenImport={props.onOpenSearch}
               onToggleSmartShuffle={props.onToggleSmartShuffle}
               onRefreshSmartQueue={props.onRefreshSmartQueue}
@@ -1005,6 +1010,7 @@ export function StudioSkin(props: SkinProps) {
               smartLoading={props.smartLoading}
               onSelectTrack={props.onSelectTrack}
               onShuffleQueue={props.onShuffleQueue}
+              onClearQueue={props.onClearQueue}
               onOpenImport={props.onOpenSearch}
               onToggleSmartShuffle={props.onToggleSmartShuffle}
               onRefreshSmartQueue={props.onRefreshSmartQueue}
