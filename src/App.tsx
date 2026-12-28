@@ -289,6 +289,9 @@ export function App() {
   const [failedVideoIds, setFailedVideoIds] = useState<Record<string, boolean>>({});
   const failedVideoIdsRef = useRef(failedVideoIds);
   failedVideoIdsRef.current = failedVideoIds;
+  const [failedYtWallpaperIds, setFailedYtWallpaperIds] = useState<Record<string, boolean>>({});
+  const failedYtWallpaperIdsRef = useRef(failedYtWallpaperIds);
+  failedYtWallpaperIdsRef.current = failedYtWallpaperIds;
   const loadedDesktopYtIdRef = useRef<string | null>(null);
   const [lanModalOpen, setLanModalOpen] = useState(false);
   const [lanInfo, setLanInfo] = useState<LanInfo | null>(null);
@@ -2276,17 +2279,42 @@ export function App() {
     if (!activeVideo) return;
     const failedId = activeVideo.id;
     setFailedVideoIds((prev) => (prev[failedId] ? prev : { ...prev, [failedId]: true }));
-    const nextCandidate = matchedVideos.find((v) => v.id !== failedId && !failedVideoIds[v.id]);
+    // If this is a YouTube video and its muted embed wallpaper hasn't failed, keep it active so YouTubeStage (muted) takes over seamlessly
+    if (activeVideo.youtubeVideoId && !failedYtWallpaperIdsRef.current[failedId]) {
+      return;
+    }
+    const nextCandidate = matchedVideos.find(
+      (v) =>
+        v.id !== failedId &&
+        !(failedVideoIdsRef.current[v.id] && (!v.youtubeVideoId || failedYtWallpaperIdsRef.current[v.id])),
+    );
     if (nextCandidate) {
       setActiveVideo(nextCandidate);
     } else {
       setActiveVideo(null);
     }
-  }, [activeVideo, matchedVideos, failedVideoIds]);
+  }, [activeVideo, matchedVideos]);
 
-  // YouTubeStage is ONLY mounted if direct audio stream failed and last-resort YT audio fallback engaged
-  const activeYouTubeId = usingYtAudioFallback ? ytAudioFallbackId : null;
-  const ytStageMode: 'track' | 'wallpaper' = 'track';
+  // Engage muted YouTube wallpaper player when direct /api/video-stream fails (e.g. 403) so user-selected videos still play live
+  const ytWallpaperVideoId = useMemo(() => {
+    if (usingYtAudioFallback) return null;
+    if (!settings.videoEnabled || settings.alwaysUseFallbackScene || !activeVideo?.youtubeVideoId) {
+      return null;
+    }
+    if (!failedVideoIds[activeVideo.id]) return null;
+    if (failedYtWallpaperIds[activeVideo.id]) return null;
+    return activeVideo.youtubeVideoId;
+  }, [
+    usingYtAudioFallback,
+    settings.videoEnabled,
+    settings.alwaysUseFallbackScene,
+    activeVideo,
+    failedVideoIds,
+    failedYtWallpaperIds,
+  ]);
+
+  const activeYouTubeId = usingYtAudioFallback ? ytAudioFallbackId : ytWallpaperVideoId;
+  const ytStageMode: 'track' | 'wallpaper' = usingYtAudioFallback ? 'track' : 'wallpaper';
   const ytVideoVisible =
     Boolean(activeYouTubeId) &&
     settings.videoEnabled &&
@@ -2929,32 +2957,62 @@ export function App() {
         getMetrics={getMetrics}
       />
 
-      {/* Last-resort YouTube fallback ONLY when direct /api/audio-stream fails */}
+      {/* Muted YouTube wallpaper fallback (when direct /api/video-stream returns 403) OR last-resort YT audio fallback */}
       {activeYouTubeId && (
         <YouTubeStage
           ref={ytStageRef}
           videoId={activeYouTubeId}
           mode={ytStageMode}
-          isPlaying={isPlaying}
+          isPlaying={ytStageMode === 'wallpaper' ? !settings.videoPauseOnAudioPause || isPlaying : isPlaying}
           videoVisible={ytVideoVisible}
           volume={settings.volume}
-          muted={settings.muted}
+          muted={ytStageMode === 'wallpaper' ? true : settings.muted}
           playbackRate={settings.fxSpeed}
           dim={settings.videoDim}
           blurPx={settings.videoBlur}
-          startSec={settings.startAt15s && activeTrack.durationSec > 45 ? 15 : 0}
+          startSec={
+            ytStageMode === 'track'
+              ? settings.startAt15s && activeTrack.durationSec > 45
+                ? 15
+                : 0
+              : activeTrack.youtubeVideoId && activeVideo?.youtubeVideoId === activeTrack.youtubeVideoId
+                ? Math.floor(currentTimeRef.current)
+                : 0
+          }
           onDuration={(dur) => {
+            if (ytStageMode !== 'track') return;
             setTracks((prev) =>
               prev.map((t) => (t.id === activeTrack.id ? { ...t, durationSec: dur } : t)),
             );
           }}
-          onEnded={handleTrackEnded}
+          onEnded={() => {
+            if (ytStageMode === 'track') handleTrackEnded();
+          }}
           onUnavailable={() => {
+            if (ytStageMode === 'wallpaper') {
+              const failedId = activeVideo?.id;
+              if (failedId) {
+                setFailedYtWallpaperIds((prev) => (prev[failedId] ? prev : { ...prev, [failedId]: true }));
+              }
+              const nextCandidate = matchedVideos.find(
+                (v) =>
+                  v.id !== failedId &&
+                  !(failedVideoIdsRef.current[v.id] && (!v.youtubeVideoId || failedYtWallpaperIdsRef.current[v.id])),
+              );
+              if (nextCandidate) {
+                setActiveVideo(nextCandidate);
+              } else {
+                setActiveVideo(null);
+                showToast('Video unavailable — using animated fallback scene');
+              }
+              return;
+            }
             setYtAudioFallbackId(null);
             setIsPlaying(false);
             showToast('Video unavailable — using animated fallback scene');
           }}
           onError={(msg) => {
+            if (ytStageMode !== 'track') return;
             setYtAudioFallbackId(null);
             setIsPlaying(false);
             showToast(msg);
@@ -3416,6 +3474,12 @@ export function App() {
             delete next[v.id];
             return next;
           });
+          setFailedYtWallpaperIds((prev) => {
+            if (!prev[v.id]) return prev;
+            const next = { ...prev };
+            delete next[v.id];
+            return next;
+          });
           setActiveVideo(v);
           setVideoPinnedManual(true);
           updateSettings({ videoEnabled: true, alwaysUseFallbackScene: false });
@@ -3479,6 +3543,12 @@ export function App() {
         loading={videosLoading}
         onSelectVideo={(v) => {
           setFailedVideoIds((prev) => {
+            if (!prev[v.id]) return prev;
+            const next = { ...prev };
+            delete next[v.id];
+            return next;
+          });
+          setFailedYtWallpaperIds((prev) => {
             if (!prev[v.id]) return prev;
             const next = { ...prev };
             delete next[v.id];
