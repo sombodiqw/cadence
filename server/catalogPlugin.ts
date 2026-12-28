@@ -10,9 +10,13 @@ import {
   searchMultiSourceVideos,
 } from './mediaStream.mjs';
 import {
+  clearProviderAuth,
+  completeGoogleOAuthCallback,
+  createGoogleOAuthStart,
   getAuthStatus,
   readDiskAppState,
   resolveStateDir,
+  resolveVideoIdsOembed,
   syncPrivatePlaylists,
   writeDiskAppState,
 } from './privateAuth.mjs';
@@ -1597,6 +1601,29 @@ function broadcastSse(clients: Set<ServerResponse>, event: string, data: unknown
   return delivered;
 }
 
+function deliverToActiveHost(clients: Set<ServerResponse>, event: string, data: unknown): number {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  const live: ServerResponse[] = [];
+  for (const client of clients) {
+    if (client.writableEnded || client.destroyed) {
+      clients.delete(client);
+      continue;
+    }
+    live.push(client);
+  }
+  for (let i = live.length - 1; i >= 0; i--) {
+    const target = live[i];
+    try {
+      target.write(payload);
+      return 1;
+    } catch {
+      target.destroy?.();
+      clients.delete(target);
+    }
+  }
+  return 0;
+}
+
 function broadcastMeta(hub: RemoteHub): void {
   const meta = {
     connectedRemotes: hub.remoteClients.size,
@@ -1645,7 +1672,7 @@ export function catalogPlugin(): Plugin {
             const ips = getLanIpv4Addresses();
             sendJson(res, 200, {
               app: 'cadence',
-              version: '1.2.0',
+              version: '1.2.1',
               hostname: os.hostname(),
               port: activePort,
               ips,
@@ -1771,7 +1798,7 @@ export function catalogPlugin(): Plugin {
                 payload: payloadObj?.payload === undefined ? null : payloadObj.payload,
                 ts: Date.now(),
               };
-              const delivered = broadcastSse(hub.hostClients, 'command', cmd);
+              const delivered = deliverToActiveHost(hub.hostClients, 'command', cmd);
               sendJson(res, 200, { ok: true, delivered });
             } catch (err) {
               const status = (err as Error & { statusCode?: number }).statusCode || 400;
@@ -1977,6 +2004,93 @@ export function catalogPlugin(): Plugin {
               return;
             }
             sendJson(res, 200, getAuthStatus(stateDir));
+            return;
+          }
+
+          if (parsed.pathname === '/api/auth/youtube/start') {
+            if (!isLoopbackRequest(req)) {
+              sendJson(res, 403, { error: 'Forbidden: local access only' });
+              return;
+            }
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            try {
+              const body = await readJsonBody(req);
+              const redirectUri = `http://127.0.0.1:${activePort}/api/auth/youtube/callback`;
+              const started = createGoogleOAuthStart({
+                clientId: (body as Record<string, unknown>)?.clientId,
+                clientSecret: (body as Record<string, unknown>)?.clientSecret as string | undefined,
+                redirectUri,
+              });
+              sendJson(res, 200, started);
+            } catch (err) {
+              sendJson(res, (err as { statusCode?: number })?.statusCode || 400, {
+                error: (err as Error)?.message || 'Could not start Google OAuth',
+              });
+            }
+            return;
+          }
+
+          if (parsed.pathname === '/api/auth/youtube/callback') {
+            if (!isLoopbackRequest(req)) {
+              res.statusCode = 403;
+              res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+              res.end('Forbidden: local access only');
+              return;
+            }
+            const code = parsed.searchParams.get('code') ?? '';
+            const state = parsed.searchParams.get('state') ?? '';
+            const oauthErr = parsed.searchParams.get('error') ?? '';
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            try {
+              const result = await completeGoogleOAuthCallback(stateDir, { code, state, error: oauthErr });
+              res.statusCode = 200;
+              res.end(`<!doctype html><html><body style="background:#08090d;color:#f4f6fb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center;max-width:420px;padding:28px;border:1px solid rgba(255,255,255,.12);border-radius:18px;background:#101420"><h2 style="margin:0 0 8px">Signed in to YouTube</h2><p style="color:#a0aec0;font-size:14px;margin:0">Connected as <strong>${String(result.displayName || '').replace(/[<>&"]/g, '')}</strong>. You can close this browser tab and return to Cadence.</p></div></body></html>`);
+            } catch (err) {
+              res.statusCode = 400;
+              res.end(`<!doctype html><html><body style="background:#08090d;color:#f4f6fb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center;max-width:460px;padding:28px;border:1px solid rgba(244,63,94,.35);border-radius:18px;background:#180f14"><h2 style="margin:0 0 8px">Sign-in did not complete</h2><p style="color:#fda4af;font-size:14px;margin:0">${String((err as Error)?.message || 'Authentication failed').replace(/[<>&"]/g, '')}</p></div></body></html>`);
+            }
+            return;
+          }
+
+          if (parsed.pathname === '/api/auth/signout') {
+            if (!isLoopbackRequest(req)) {
+              sendJson(res, 403, { error: 'Forbidden: local access only' });
+              return;
+            }
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const provider = (parsed.searchParams.get('provider') ?? '').trim().toLowerCase();
+            try {
+              clearProviderAuth(stateDir, provider);
+              sendJson(res, 200, { ok: true, provider });
+            } catch (err) {
+              sendJson(res, (err as { statusCode?: number })?.statusCode || 400, {
+                error: (err as Error)?.message || 'Sign-out failed',
+              });
+            }
+            return;
+          }
+
+          if (parsed.pathname === '/api/resolve-video-ids') {
+            const rawIds = (parsed.searchParams.get('ids') ?? '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (rawIds.length === 0) {
+              sendJson(res, 200, { tracks: [] });
+              return;
+            }
+            try {
+              const tracks = await resolveVideoIdsOembed(rawIds);
+              sendJson(res, 200, { tracks });
+            } catch {
+              sendJson(res, 502, { tracks: [] });
+            }
             return;
           }
 

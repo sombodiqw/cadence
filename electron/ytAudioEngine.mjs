@@ -34,6 +34,7 @@ const DSP_INJECT_SCRIPT = `(() => {
     volume: 0.78,
     muted: false,
     wantPlaying: false,
+    expectedVideoId: null,
     startSec: 0,
     appliedStart: false,
     endedSent: false,
@@ -204,6 +205,9 @@ const DSP_INJECT_SCRIPT = `(() => {
       if (typeof opts.echo === 'number') state.echo = opts.echo;
       if (typeof opts.stereo8D === 'boolean') state.stereo8D = opts.stereo8D;
       if (typeof opts.wantPlaying === 'boolean') state.wantPlaying = opts.wantPlaying;
+      if (typeof opts.expectedVideoId === 'string' || opts.expectedVideoId === null) {
+        state.expectedVideoId = opts.expectedVideoId;
+      }
       if (typeof opts.startSec === 'number') {
         state.startSec = opts.startSec;
         state.appliedStart = false;
@@ -238,8 +242,34 @@ const DSP_INJECT_SCRIPT = `(() => {
       }
     },
     poll() {
-      const v = document.querySelector('video');
+      const errEl = document.querySelector('.ytp-error-content-wrap-reason, yt-playability-error-supported-renderers');
+      if (errEl && errEl.textContent && errEl.textContent.trim().length > 0) {
+        return { blocked: true, message: errEl.textContent.trim().slice(0, 140) };
+      }
+
+      const videos = Array.from(document.querySelectorAll('video'));
+      const v = videos.find((el) => el.classList.contains('html5-main-video')) || videos[0] || null;
       if (!v) return null;
+      // Pause any stray secondary video elements (hover previews, miniplayer)
+      for (const other of videos) {
+        if (other !== v && !other.paused) {
+          try { other.pause(); other.muted = true; } catch {}
+        }
+      }
+
+      // Guard against YouTube SPA autoplay navigating to a different video
+      try {
+        const currentV = new URLSearchParams(window.location.search).get('v');
+        if (state.expectedVideoId && currentV && currentV !== state.expectedVideoId) {
+          v.pause();
+          if (!state.endedSent && state.wantPlaying) {
+            state.endedSent = true;
+            return { isAd: false, currentTime: 0, duration: 0, paused: true, ended: true, metrics: null, bins: [] };
+          }
+          return { isAd: false, currentTime: 0, duration: 0, paused: true, ended: false, metrics: null, bins: [] };
+        }
+      } catch {}
+
       attachVideo(v);
       const isAd = tickAdGuard();
       if (isAd) {
@@ -330,6 +360,10 @@ export function createElectronYtAudioEngine(getMainWindow) {
   let activeVideoId = null;
   let navigatingToVideoId = null;
   let loadToken = 0;
+  let loadStartedAt = 0;
+  let gotProgress = false;
+  let dspSyncInFlight = false;
+  let dspSyncPending = false;
   let dspState = {
     volume: 0.78,
     muted: false,
@@ -341,6 +375,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
     echo: 0,
     stereo8D: false,
     wantPlaying: false,
+    expectedVideoId: null,
     startSec: 0,
   };
 
@@ -382,6 +417,9 @@ export function createElectronYtAudioEngine(getMainWindow) {
     audioWin.webContents.setUserAgent(CLEAN_CHROME_UA);
     audioWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     audioWin.webContents.on('will-navigate', (event, url) => {
+      if (navigatingToVideoId === '__blank__' && url === 'about:blank') {
+        return;
+      }
       if (!navigatingToVideoId || navigatingToVideoId !== activeVideoId) {
         event.preventDefault();
         return;
@@ -426,12 +464,45 @@ export function createElectronYtAudioEngine(getMainWindow) {
           'window.__cadenceYtCmd ? window.__cadenceYtCmd.poll() : null',
           true,
         );
-        if (!res || polledToken !== loadToken || polledVideoId !== activeVideoId) return;
+        if (polledToken !== loadToken || polledVideoId !== activeVideoId) return;
+        if (res?.blocked) {
+          await stop();
+          sendToMain('desktop:yt-audio-error', {
+            videoId: polledVideoId,
+            message: res.message || 'YouTube track unavailable — switching source',
+          });
+          return;
+        }
+        if (!res) {
+          if (dspState.wantPlaying && !gotProgress && loadStartedAt > 0 && Date.now() - loadStartedAt > 10_000) {
+            await stop();
+            sendToMain('desktop:yt-audio-error', {
+              videoId: polledVideoId,
+              message: 'YouTube audio timed out — switching source',
+            });
+          }
+          return;
+        }
         if (res.ended) {
           sendToMain('desktop:yt-audio-ended', { videoId: polledVideoId });
           return;
         }
         if (!res.isAd) {
+          if (res.duration > 0 && !res.paused && res.currentTime > 0.05) {
+            gotProgress = true;
+          } else if (
+            dspState.wantPlaying &&
+            !gotProgress &&
+            loadStartedAt > 0 &&
+            Date.now() - loadStartedAt > 10_000
+          ) {
+            await stop();
+            sendToMain('desktop:yt-audio-error', {
+              videoId: polledVideoId,
+              message: 'YouTube audio stalled — switching source',
+            });
+            return;
+          }
           sendToMain('desktop:yt-audio-state', {
             videoId: polledVideoId,
             currentTime: res.currentTime,
@@ -450,14 +521,25 @@ export function createElectronYtAudioEngine(getMainWindow) {
   }
 
   async function syncDspToPage() {
-    if (!audioWin || audioWin.isDestroyed()) return;
+    if (!audioWin || audioWin.isDestroyed() || navigatingToVideoId) return;
+    if (dspSyncInFlight) {
+      dspSyncPending = true;
+      return;
+    }
+    dspSyncInFlight = true;
     try {
-      await audioWin.webContents.executeJavaScript(
-        `if (window.__cadenceYtCmd) window.__cadenceYtCmd.configure(${JSON.stringify(dspState)});`,
-        true,
-      );
+      do {
+        dspSyncPending = false;
+        if (!audioWin || audioWin.isDestroyed() || navigatingToVideoId) break;
+        await audioWin.webContents.executeJavaScript(
+          `if (window.__cadenceYtCmd) window.__cadenceYtCmd.configure(${JSON.stringify(dspState)});`,
+          true,
+        );
+      } while (dspSyncPending);
     } catch {
       // ignore if not ready yet
+    } finally {
+      dspSyncInFlight = false;
     }
   }
 
@@ -468,10 +550,29 @@ export function createElectronYtAudioEngine(getMainWindow) {
     stopPolling();
     const token = ++loadToken;
     activeVideoId = cleanId;
-    dspState = { ...dspState, startSec: Math.max(0, Number(startSec) || 0), wantPlaying: Boolean(autoPlay) };
+    loadStartedAt = Date.now();
+    gotProgress = false;
+    dspState = {
+      ...dspState,
+      expectedVideoId: cleanId,
+      startSec: Math.max(0, Number(startSec) || 0),
+      wantPlaying: Boolean(autoPlay),
+    };
 
     const win = await ensureAudioWindow();
     if (token !== loadToken) return { ok: false };
+
+    // Silence any previously loaded YouTube audio immediately before navigating
+    try {
+      win.webContents.setAudioMuted(true);
+      await win.webContents.executeJavaScript(
+        'document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
+        true,
+      );
+    } catch {
+      // ignore if previous page is not ready
+    }
+    if (token !== loadToken || !audioWin || audioWin.isDestroyed()) return { ok: false };
 
     const targetUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(cleanId)}`;
     navigatingToVideoId = cleanId;
@@ -479,8 +580,18 @@ export function createElectronYtAudioEngine(getMainWindow) {
       await win.loadURL(targetUrl);
     } catch (err) {
       if (token !== loadToken) return { ok: false };
-      if (err?.code !== 'ERR_ABORTED') {
+      let landedOnTarget = false;
+      if (err?.code === 'ERR_ABORTED') {
+        try {
+          const curUrl = new URL(win.webContents.getURL());
+          landedOnTarget = curUrl.searchParams.get('v') === cleanId;
+        } catch {
+          landedOnTarget = false;
+        }
+      }
+      if (!landedOnTarget) {
         navigatingToVideoId = null;
+        await stop();
         sendToMain('desktop:yt-audio-error', {
           videoId: cleanId,
           message: err?.message || 'Failed to load YouTube audio',
@@ -492,17 +603,29 @@ export function createElectronYtAudioEngine(getMainWindow) {
         navigatingToVideoId = null;
       }
     }
-    if (token !== loadToken || !audioWin || audioWin.isDestroyed()) return { ok: false };
+    if (token !== loadToken || activeVideoId !== cleanId || !audioWin || audioWin.isDestroyed()) {
+      return { ok: false };
+    }
 
     try {
       await win.webContents.executeJavaScript(DSP_INJECT_SCRIPT, true);
+      if (token !== loadToken || activeVideoId !== cleanId || !audioWin || audioWin.isDestroyed()) {
+        return { ok: false };
+      }
       await syncDspToPage();
-      if (autoPlay) {
+      // Respect current dspState.wantPlaying (user may have paused while loading!)
+      if (dspState.wantPlaying) {
+        win.webContents.setAudioMuted(false);
         await win.webContents.executeJavaScript('window.__cadenceYtCmd?.play();', true);
+      } else {
+        await win.webContents.executeJavaScript('window.__cadenceYtCmd?.pause();', true);
+        win.webContents.setAudioMuted(false);
       }
       startPolling();
       return { ok: true };
     } catch (err) {
+      if (token !== loadToken) return { ok: false };
+      await stop();
       sendToMain('desktop:yt-audio-error', { videoId: cleanId, message: err?.message || 'Audio playback failed' });
       return { ok: false };
     }
@@ -510,8 +633,10 @@ export function createElectronYtAudioEngine(getMainWindow) {
 
   async function play() {
     dspState.wantPlaying = true;
-    if (!audioWin || audioWin.isDestroyed()) return;
+    if (!audioWin || audioWin.isDestroyed() || !activeVideoId) return;
+    if (navigatingToVideoId) return;
     try {
+      audioWin.webContents.setAudioMuted(false);
       await audioWin.webContents.executeJavaScript('window.__cadenceYtCmd?.play();', true);
       startPolling();
     } catch {
@@ -542,15 +667,34 @@ export function createElectronYtAudioEngine(getMainWindow) {
   }
 
   async function stop() {
+    const token = ++loadToken;
     activeVideoId = null;
-    navigatingToVideoId = null;
-    dspState.wantPlaying = false;
+    loadStartedAt = 0;
+    gotProgress = false;
+    dspState = { ...dspState, wantPlaying: false, expectedVideoId: null };
     stopPolling();
     if (audioWin && !audioWin.isDestroyed()) {
       try {
-        await audioWin.webContents.executeJavaScript('window.__cadenceYtCmd?.pause();', true);
+        audioWin.webContents.setAudioMuted(true);
+        await audioWin.webContents.executeJavaScript(
+          'window.__cadenceYtCmd?.pause(); document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
+          true,
+        );
       } catch {
         // ignore
+      }
+      // Unload YouTube watch page to about:blank so a mid-load page can never autoplay in background
+      if (token === loadToken && audioWin && !audioWin.isDestroyed()) {
+        navigatingToVideoId = '__blank__';
+        try {
+          await audioWin.loadURL('about:blank');
+        } catch {
+          // ignore
+        } finally {
+          if (token === loadToken) {
+            navigatingToVideoId = null;
+          }
+        }
       }
     }
   }

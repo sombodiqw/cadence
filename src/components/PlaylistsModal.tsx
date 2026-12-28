@@ -48,6 +48,7 @@ interface Props {
     spotify?: { connected: boolean; displayName?: string };
   };
   onSignInPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
+  onStartGoogleBrowserOAuth?: (clientId: string, clientSecret?: string) => Promise<void>;
   onSignOutPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
   onSyncPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
   onConnectAccount: (platform: 'spotify' | 'youtube' | 'deezer', handle: string) => Promise<void>;
@@ -79,6 +80,26 @@ function formatSyncTime(ts?: number): string {
   const hrs = Math.floor(mins / 60);
   if (hrs < 24) return `Synced ${hrs}h ago`;
   return `Synced ${new Date(ts).toLocaleDateString()}`;
+}
+
+function extractTakeoutYouTubeIds(raw: string): string[] {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+  const headerIdx = lines.findIndex((l) => /^video\s*id\b/i.test(l.replace(/^"|"$/g, '')));
+  if (headerIdx === -1) return [];
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const firstCol = lines[i].split(',')[0]?.replace(/^"|"$/g, '').trim() ?? '';
+    if (/^[a-zA-Z0-9_-]{11}$/.test(firstCol) && !seen.has(firstCol)) {
+      seen.add(firstCol);
+      ids.push(firstCol);
+    }
+  }
+  return ids.slice(0, 60);
 }
 
 function parsePlaylistText(raw: string, filename: string): Track[] {
@@ -182,6 +203,7 @@ export function PlaylistsModal({
   isDesktopApp = false,
   privateAuthStatus,
   onSignInPrivateAccount,
+  onStartGoogleBrowserOAuth,
   onSignOutPrivateAccount,
   onSyncPrivateAccount,
   onConnectAccount,
@@ -215,6 +237,22 @@ export function PlaylistsModal({
   const [accountError, setAccountError] = useState<string | null>(null);
   const [oauthOpen, setOauthOpen] = useState(false);
   const [spotifyClientId, setSpotifyClientId] = useState('');
+  const [googleOauthOpen, setGoogleOauthOpen] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState(() => {
+    try {
+      return localStorage.getItem('cadence.google.clientId') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [googleClientSecret, setGoogleClientSecret] = useState(() => {
+    try {
+      return localStorage.getItem('cadence.google.clientSecret') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [copiedGoogleRedirect, setCopiedGoogleRedirect] = useState(false);
   const [copiedRedirect, setCopiedRedirect] = useState(false);
   const [privateBusy, setPrivateBusy] = useState<'youtube' | 'spotify' | null>(null);
 
@@ -289,9 +327,39 @@ export function PlaylistsModal({
     try {
       const text = await file.text();
       const baseName = file.name.replace(/\.[^.]+$/, '');
+
+      // Native Google Takeout YouTube playlist CSV support (works for 100% private playlists with zero OAuth!)
+      const takeoutIds = extractTakeoutYouTubeIds(text);
+      if (takeoutIds.length > 0) {
+        setImporting(true);
+        try {
+          const res = await fetch(`/api/resolve-video-ids?ids=${encodeURIComponent(takeoutIds.join(','))}`);
+          const data = (await res.json().catch(() => ({}))) as { tracks?: Array<Track> };
+          const resolved: Track[] = (data.tracks ?? []).map((t) => {
+            const pal = deterministicPalette(`${t.artist}-${t.title}`);
+            return {
+              ...t,
+              album: baseName,
+              accentHex: pal.accentHex,
+              secondaryHex: pal.secondaryHex,
+              backdropGradient: pal.backdropGradient,
+              lyrics: [],
+            };
+          });
+          if (resolved.length > 0) {
+            onCreatePlaylist(baseName, resolved, 'youtube');
+            setImportError(null);
+            onToast(`Imported private YouTube Takeout "${baseName}" (${resolved.length} tracks)`);
+            return;
+          }
+        } finally {
+          setImporting(false);
+        }
+      }
+
       const tracks = parsePlaylistText(text, baseName);
       if (tracks.length === 0) {
-        setImportError('No tracks detected in file. Use M3U, M3U8, CSV, or "Artist - Title" lines.');
+        setImportError('No tracks detected in file. Use M3U, M3U8, Google Takeout YouTube CSV, or "Artist - Title" lines.');
         return;
       }
       onCreatePlaylist(baseName, tracks, 'file');
@@ -773,7 +841,7 @@ export function PlaylistsModal({
                       Personal sign-in (private playlists &amp; Liked Music)
                     </h3>
                     <p className="text-[11px] text-white/55 mt-0.5">
-                      Sign in once inside Cadence to sync your private playlists and Liked songs directly — no need to make playlists public or unlisted.
+                      YouTube sign-in opens in your real browser (Chrome/Edge) via official Google OAuth so Google never blocks it. Or import a Google Takeout CSV in the Playlists tab with zero setup.
                     </p>
                   </div>
 
@@ -783,6 +851,7 @@ export function PlaylistsModal({
                       const connected = Boolean(status?.connected);
                       const busy = privateBusy === provider;
                       const label = provider === 'youtube' ? 'YouTube Music' : 'Spotify';
+                      const isYt = provider === 'youtube';
                       return (
                         <div
                           key={provider}
@@ -796,9 +865,11 @@ export function PlaylistsModal({
                                 <div className="text-[10px] text-white/50 truncate">
                                   {connected
                                     ? status?.displayName || 'Signed in (private access)'
-                                    : isDesktopApp
-                                      ? 'Private + Liked playlists'
-                                      : 'Available in Cadence Desktop app'}
+                                    : isYt
+                                      ? 'System browser OAuth (private + Liked)'
+                                      : isDesktopApp
+                                        ? 'Private + Liked playlists'
+                                        : 'Use Spotify OAuth below'}
                                 </div>
                               </div>
                             </div>
@@ -849,6 +920,23 @@ export function PlaylistsModal({
                                   </button>
                                 )}
                               </>
+                            ) : isYt ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setGoogleOauthOpen((v) => !v)}
+                                style={{ backgroundColor: accentHex, color: '#061018' }}
+                                className="w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
+                              >
+                                {busy ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    Waiting for browser sign-in…
+                                  </>
+                                ) : (
+                                  <>Sign in via Browser (Google)</>
+                                )}
+                              </button>
                             ) : (
                               <button
                                 type="button"
@@ -886,6 +974,106 @@ export function PlaylistsModal({
                       );
                     })}
                   </div>
+
+                  {googleOauthOpen && onStartGoogleBrowserOAuth && (
+                    <div className="rounded-xl bg-black/30 border border-white/[0.09] p-3.5 space-y-2.5">
+                      <div className="text-[11px] text-white/70 leading-relaxed">
+                        Google requires Desktop/Web OAuth via your system browser (Chrome/Edge). Enable{' '}
+                        <strong className="text-white">YouTube Data API v3</strong> in Google Cloud Console and add this
+                        Redirect URI:
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <code className="flex-1 min-w-0 truncate rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5 text-[11px] font-mono-num text-white/85">
+                          {`${typeof window !== 'undefined' ? window.location.origin.replace('localhost', '127.0.0.1') : 'http://127.0.0.1:4173'}/api/auth/youtube/callback`}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const uri = `${window.location.origin.replace('localhost', '127.0.0.1')}/api/auth/youtube/callback`;
+                            try {
+                              await navigator.clipboard.writeText(uri);
+                              setCopiedGoogleRedirect(true);
+                              onToast('Copied Google Redirect URI');
+                              window.setTimeout(() => setCopiedGoogleRedirect(false), 1800);
+                            } catch {
+                              onToast('Copy failed — select URI manually');
+                            }
+                          }}
+                          className="rounded-lg border border-white/10 bg-white/[0.06] hover:bg-white/12 px-2.5 py-1.5 text-[11px] font-medium text-white/85 flex items-center gap-1 shrink-0 transition"
+                        >
+                          {copiedGoogleRedirect ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-400" /> Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" /> Copy
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={googleClientId}
+                          onChange={(e) => {
+                            setGoogleClientId(e.target.value);
+                            try {
+                              localStorage.setItem('cadence.google.clientId', e.target.value);
+                            } catch {}
+                          }}
+                          placeholder="Google OAuth Client ID"
+                          aria-label="Google OAuth Client ID"
+                          className="rounded-xl bg-white/[0.05] border border-white/10 focus:border-white/25 px-3 py-2 text-xs font-mono-num text-white placeholder:font-sans placeholder:text-white/40 focus:outline-none transition"
+                        />
+                        <input
+                          type="password"
+                          value={googleClientSecret}
+                          onChange={(e) => {
+                            setGoogleClientSecret(e.target.value);
+                            try {
+                              localStorage.setItem('cadence.google.clientSecret', e.target.value);
+                            } catch {}
+                          }}
+                          placeholder="Client Secret (optional for PKCE)"
+                          aria-label="Google OAuth Client Secret"
+                          className="rounded-xl bg-white/[0.05] border border-white/10 focus:border-white/25 px-3 py-2 text-xs font-mono-num text-white placeholder:font-sans placeholder:text-white/40 focus:outline-none transition"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <span className="text-[10px] text-white/45">
+                          Or export private playlists via takeout.google.com and drop the CSV under Playlists → M3U / CSV.
+                        </span>
+                        <button
+                          type="button"
+                          disabled={privateBusy === 'youtube' || !googleClientId.trim()}
+                          onClick={async () => {
+                            setPrivateBusy('youtube');
+                            setAccountError(null);
+                            try {
+                              await onStartGoogleBrowserOAuth(googleClientId.trim(), googleClientSecret.trim() || undefined);
+                              setGoogleOauthOpen(false);
+                            } catch (err) {
+                              setAccountError((err as Error).message || 'Could not complete Google sign-in');
+                            } finally {
+                              setPrivateBusy(null);
+                            }
+                          }}
+                          style={{ backgroundColor: accentHex, color: '#061018' }}
+                          className="rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 transition hover:brightness-110 disabled:opacity-45 shrink-0"
+                        >
+                          {privateBusy === 'youtube' ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              Waiting for Google…
+                            </>
+                          ) : (
+                            <>Open Google Sign-In in Browser</>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

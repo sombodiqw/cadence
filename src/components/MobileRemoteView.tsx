@@ -242,8 +242,28 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
     volumeRef.current = volume;
   }, [volume]);
 
+  const lastCmdRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const volThrottleRef = useRef<{ lastSent: number; timer: number | null; pending: number | null }>({
+    lastSent: 0,
+    timer: null,
+    pending: null,
+  });
+
   const send = useCallback(
     (cmd: LanCommand, withHaptic = true) => {
+      // Deduplicate rapid double-taps (< 350ms) on track/playlist switches so Android touch bounce never overlaps loads
+      if (
+        cmd.type === 'playStreamingTrack' ||
+        cmd.type === 'selectTrack' ||
+        cmd.type === 'playPlaylist'
+      ) {
+        const key = `${cmd.type}:${JSON.stringify(cmd.payload ?? null)}`;
+        const now = Date.now();
+        if (lastCmdRef.current.key === key && now - lastCmdRef.current.ts < 350) {
+          return;
+        }
+        lastCmdRef.current = { key, ts: now };
+      }
       if (withHaptic) hapticTap();
       onSendCommand(cmd);
     },
@@ -255,7 +275,33 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
       const clamped = Math.round(Math.min(1, Math.max(0, nextVol)) * 100) / 100;
       volumeRef.current = clamped;
       setLocalVolume(clamped);
-      onSendCommand({ type: 'setVolume', payload: { volume: clamped } });
+
+      const now = Date.now();
+      const state = volThrottleRef.current;
+      const elapsed = now - state.lastSent;
+      if (elapsed >= 80) {
+        if (state.timer !== null) {
+          window.clearTimeout(state.timer);
+          state.timer = null;
+        }
+        state.pending = null;
+        state.lastSent = now;
+        onSendCommand({ type: 'setVolume', payload: { volume: clamped } });
+      } else {
+        state.pending = clamped;
+        if (state.timer === null) {
+          state.timer = window.setTimeout(() => {
+            state.timer = null;
+            if (state.pending !== null) {
+              const val = state.pending;
+              state.pending = null;
+              state.lastSent = Date.now();
+              onSendCommand({ type: 'setVolume', payload: { volume: val } });
+            }
+          }, 80 - elapsed);
+        }
+      }
+
       if (showHud) {
         setVolumeHudVisible(true);
         if (volumeHudTimer.current) window.clearTimeout(volumeHudTimer.current);
@@ -277,6 +323,7 @@ export const MobileRemoteView: React.FC<MobileRemoteViewProps> = ({
     return () => {
       window.removeEventListener('cadence-native-volume', handleNativeVolume);
       if (volumeHudTimer.current) window.clearTimeout(volumeHudTimer.current);
+      if (volThrottleRef.current.timer !== null) window.clearTimeout(volThrottleRef.current.timer);
     };
   }, [applyVolume]);
 

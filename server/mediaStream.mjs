@@ -561,7 +561,7 @@ export async function fetchAutoLyrics({ artist = '', title = '', durationSec = 0
         getParams.set('duration', String(Math.round(targetDuration)));
       }
       const res = await fetchImpl(`https://lrclib.net/api/get?${getParams.toString()}`, {
-        headers: { 'User-Agent': 'Cadence/1.2.0' },
+        headers: { 'User-Agent': 'Cadence/1.2.1' },
       });
       if (res.ok) {
         const item = await res.json();
@@ -596,7 +596,7 @@ export async function fetchAutoLyrics({ artist = '', title = '', durationSec = 0
     const queryStr = [cleaned.artist, cleaned.title].filter(Boolean).join(' ');
     const res = await fetchImpl(
       `https://lrclib.net/api/search?q=${encodeURIComponent(queryStr)}`,
-      { headers: { 'User-Agent': 'Cadence/1.2.0' } },
+      { headers: { 'User-Agent': 'Cadence/1.2.1' } },
     );
     if (res.ok) {
       const items = await res.json();

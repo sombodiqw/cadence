@@ -374,7 +374,7 @@ export function App() {
   const startTrackPlayback = useCallback(
     (track: Track, startSec: number, autoPlay: boolean) => {
       if (isDesktop && track.youtubeVideoId) {
-        audioEngine.pause();
+        audioEngine.stop();
         ytStageRef.current?.pause();
         loadedDesktopYtIdRef.current = track.youtubeVideoId;
         void desktopBridge.ytAudioLoad(track.youtubeVideoId, startSec, autoPlay);
@@ -391,6 +391,8 @@ export function App() {
         audioEngine.loadTrack(playable, startSec, autoPlay);
         return true;
       }
+      audioEngine.stop();
+      ytStageRef.current?.pause();
       return false;
     },
     [isDesktop],
@@ -718,8 +720,9 @@ export function App() {
       const cur = activeTrackRef.current;
       if (cur.youtubeVideoId === ev.videoId) {
         loadedDesktopYtIdRef.current = null;
+        void desktopBridge.ytAudioStop();
         setDesktopYtFailedId(ev.videoId);
-        // Fallback cleanly to /api/audio-stream
+        // Fallback cleanly to /api/audio-stream (sole active audio backend)
         audioEngine.setExternalTelemetry(null);
         audioEngine.loadTrack(toAudioPlayableTrack(cur), currentTimeRef.current, true);
       }
@@ -748,9 +751,16 @@ export function App() {
       setTracks((prev) => prev.map((t) => (t.id === trackId ? { ...t, durationSec: dur } : t)));
     });
     audioEngine.setOnError((msg) => {
+      // Ignore any stale AudioEngine error while Electron's native YouTube audio engine owns playback
+      if (usingDesktopYtAudioRef.current) return;
       const cur = activeTrackRef.current;
       if (cur.youtubeVideoId && !usingYtAudioFallbackRef.current) {
-        // Automatic last-resort fallback to YouTube player only if direct audio proxy failed
+        // Automatic last-resort fallback to YouTube player only after stopping all other engines
+        audioEngine.stop();
+        if (desktopBridge.isElectron) {
+          loadedDesktopYtIdRef.current = null;
+          void desktopBridge.ytAudioStop();
+        }
         setYtAudioFallbackId(cur.youtubeVideoId);
         return;
       }
@@ -950,9 +960,60 @@ export function App() {
     [handleSyncPrivateAccount],
   );
 
+  const handleStartGoogleBrowserOAuth = useCallback(
+    async (clientId: string, clientSecret?: string) => {
+      const startRes = await fetch('/api/auth/youtube/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clientId, clientSecret: clientSecret || '' }),
+      });
+      const startData = (await startRes.json().catch(() => ({}))) as {
+        authUrl?: string;
+        error?: string;
+      };
+      if (!startRes.ok || !startData.authUrl) {
+        throw new Error(startData.error || 'Could not start Google OAuth sign-in');
+      }
+
+      showToast('Opened Google Sign-In in your browser…');
+      await desktopBridge.openExternalUrl(startData.authUrl);
+
+      // Poll loopback auth status until browser OAuth finishes (up to 3 minutes)
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => window.setTimeout(r, 1500));
+        try {
+          const stRes = await fetch('/api/auth/status');
+          if (!stRes.ok) continue;
+          const st = (await stRes.json()) as {
+            youtube?: { connected?: boolean; displayName?: string };
+          };
+          if (st?.youtube?.connected) {
+            setPrivateAuthStatus((prev) => ({
+              ...prev,
+              youtube: {
+                connected: true,
+                displayName: st.youtube?.displayName || 'YouTube Account',
+              },
+            }));
+            await handleSyncPrivateAccount('youtube');
+            return;
+          }
+        } catch {
+          // keep polling
+        }
+      }
+      throw new Error('Timed out waiting for Google sign-in in your browser. Try again.');
+    },
+    [handleSyncPrivateAccount, showToast],
+  );
+
   const handleSignOutPrivateAccount = useCallback(
     async (provider: DesktopAuthProvider) => {
       await desktopBridge.signOutAccount(provider);
+      await fetch(`/api/auth/signout?provider=${encodeURIComponent(provider)}`, {
+        method: 'POST',
+      }).catch(() => {});
       setPrivateAuthStatus((prev) => ({ ...prev, [provider]: { connected: false } }));
       setConnectedAccounts((prev) => prev.filter((a) => !a.id.startsWith(`private:${provider}:`)));
       showToast(`Signed out of ${provider === 'youtube' ? 'YouTube Music' : 'Spotify'}`);
@@ -1225,7 +1286,7 @@ export function App() {
       const ctrl = new AbortController();
       resolveAbortRef.current = ctrl;
 
-      audioEngine.pause();
+      audioEngine.stop();
       ytStageRef.current?.pause();
       if (isDesktop) {
         void desktopBridge.ytAudioStop();
@@ -1961,7 +2022,7 @@ export function App() {
       else if (key === 'next') handleNext();
       else if (key === 'prev') handlePrev();
       else if (key === 'stop') {
-        audioEngine.pause();
+        audioEngine.stop();
         ytStageRef.current?.pause();
         if (isDesktop) {
           loadedDesktopYtIdRef.current = null;
@@ -2562,7 +2623,7 @@ export function App() {
   const handleConnectToLanHost = useCallback(async (rawAddress: string) => {
     const normalized = normalizeLanUrl(rawAddress);
     const info = await fetchLanInfo(normalized);
-    audioEngine.pause();
+    audioEngine.stop();
     ytStageRef.current?.pause();
     if (isDesktop) {
       loadedDesktopYtIdRef.current = null;
@@ -2619,7 +2680,7 @@ export function App() {
           selectAndPlay(next[0].id, isPlaying, next);
         } else {
           resolveAbortRef.current?.abort();
-          audioEngine.pause();
+          audioEngine.stop();
           ytStageRef.current?.pause();
           if (isDesktop) {
             loadedDesktopYtIdRef.current = null;
@@ -3460,6 +3521,7 @@ export function App() {
         isDesktopApp={isDesktop}
         privateAuthStatus={privateAuthStatus}
         onSignInPrivateAccount={handleSignInPrivateAccount}
+        onStartGoogleBrowserOAuth={handleStartGoogleBrowserOAuth}
         onSignOutPrivateAccount={handleSignOutPrivateAccount}
         onSyncPrivateAccount={handleSyncPrivateAccount}
         onConnectAccount={handleConnectAccount}
@@ -3587,7 +3649,7 @@ export function App() {
                       style={{ backgroundColor: `${accentHex}28`, color: accentHex }}
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                     >
-                      v1.2.0
+                      v1.2.1
                     </span>
                   </h2>
                   <p className="text-[11px] text-white/55">Ambient Desktop Music Player · Community Edition</p>

@@ -409,7 +409,15 @@ async function clearProviderAuthCookies(authSession, provider) {
 }
 
 function openProviderSignIn(provider) {
-  if (provider !== 'youtube' && provider !== 'spotify') {
+  if (provider === 'youtube') {
+    return Promise.resolve({
+      ok: false,
+      provider: 'youtube',
+      error:
+        'Google blocks sign-in inside embedded app windows. Use System Browser Google Sign-In instead.',
+    });
+  }
+  if (provider !== 'spotify') {
     return Promise.resolve({ ok: false, error: `Unsupported provider: ${String(provider)}` });
   }
 
@@ -647,6 +655,18 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('auth:signIn', (_event, provider) => openProviderSignIn(provider));
   ipcMain.handle('auth:signOut', (_event, provider) => signOutProvider(provider));
+  ipcMain.handle('desktop:openExternal', (_event, rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || ''));
+      if (parsed.protocol === 'https:') {
+        void shell.openExternal(parsed.toString());
+        return true;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return false;
+  });
   ipcMain.handle('yt-audio:load', (_event, { videoId, startSec, autoPlay }) =>
     ytAudioEngine.load(videoId, startSec, autoPlay),
   );

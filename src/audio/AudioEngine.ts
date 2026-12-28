@@ -502,6 +502,21 @@ export class AudioEngine {
     }
   }
 
+  // Fully detach any active stream/track so delayed media error/ended events can never fire after handing off to another engine
+  public stop() {
+    this.playToken++;
+    this.isPlaying = false;
+    this.activeTrack = null;
+    this.activeStreamUrl = null;
+    this.pendingStartSec = 0;
+    this.stopSynthLoop();
+    this.silenceSynthBus();
+    this.resetAudioElement();
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    }
+  }
+
   public seek(sec: number) {
     const mediaDur =
       this.activeStreamUrl && this.audioEl && Number.isFinite(this.audioEl.duration) && this.audioEl.duration > 0

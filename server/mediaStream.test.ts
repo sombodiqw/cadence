@@ -14,9 +14,12 @@ import {
 } from './mediaStream.mjs';
 import {
   clearProviderAuth,
+  completeGoogleOAuthCallback,
   computeSapisidHash,
+  createGoogleOAuthStart,
   getAuthStatus,
   readDiskAppState,
+  resolveVideoIdsOembed,
   saveProviderAuth,
   writeDiskAppState,
 } from './privateAuth.mjs';
@@ -348,6 +351,106 @@ describe('standalone server new endpoints', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8');
     } finally {
+      await new Promise<void>((resolve) => handle.server.close(() => resolve()));
+    }
+  });
+
+  it('creates Google OAuth PKCE start URL, completes callback, and resolves Takeout video IDs', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadence-google-oauth-'));
+    try {
+      const started = createGoogleOAuthStart({
+        clientId: '123456.apps.googleusercontent.com',
+        redirectUri: 'http://127.0.0.1:4173/api/auth/youtube/callback',
+      });
+      expect(started.authUrl).toContain('accounts.google.com/o/oauth2/v2/auth');
+      expect(started.authUrl).toContain('code_challenge_method=S256');
+      expect(started.state.length).toBeGreaterThan(10);
+
+      const mockFetch = async (url: string | URL) => {
+        const s = String(url);
+        if (s.includes('oauth2.googleapis.com/token')) {
+          return new Response(
+            JSON.stringify({ access_token: 'ya29.test', refresh_token: '1//ref', expires_in: 3600 }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (s.includes('googleapis.com/youtube/v3/channels')) {
+          return new Response(
+            JSON.stringify({ items: [{ id: 'UC123', snippet: { title: 'Test Listener', customUrl: '@listener' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (s.includes('youtube.com/oembed')) {
+          return new Response(
+            JSON.stringify({ title: 'Daft Punk - Get Lucky (Official Audio)', author_name: 'Daft Punk' }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      };
+
+      const done = await completeGoogleOAuthCallback(
+        tmpDir,
+        { code: 'auth-code-1', state: started.state, error: '' },
+        mockFetch as typeof fetch,
+      );
+      expect(done.ok).toBe(true);
+      expect(done.displayName).toBe('Test Listener');
+      expect(getAuthStatus(tmpDir).youtube.connected).toBe(true);
+
+      const tracks = await resolveVideoIdsOembed(['fHI8X4OXluQ', 'bad-id'], mockFetch as typeof fetch);
+      expect(tracks).toHaveLength(1);
+      expect(tracks[0].youtubeVideoId).toBe('fHI8X4OXluQ');
+      expect(tracks[0].artist).toBe('Daft Punk');
+      expect(tracks[0].title).toBe('Get Lucky');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers /api/remote/command to only one active host even with multiple host SSE streams', async () => {
+    const handle = await startCadenceServer({
+      port: 0,
+      host: '127.0.0.1',
+      stateDir: makeTempDir(),
+      silent: true,
+    });
+
+    const openHostStream = () =>
+      new Promise<{ req: http.ClientRequest; chunks: string[] }>((resolve, reject) => {
+        const chunks: string[] = [];
+        const req = http.get(`${handle.url}/api/remote/events?role=host`, (res) => {
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => chunks.push(chunk));
+          resolve({ req, chunks });
+        });
+        req.on('error', reject);
+      });
+
+    let host1: { req: http.ClientRequest; chunks: string[] } | null = null;
+    let host2: { req: http.ClientRequest; chunks: string[] } | null = null;
+    try {
+      host1 = await openHostStream();
+      host2 = await openHostStream();
+      await new Promise((r) => setTimeout(r, 40));
+
+      const cmdRes = await fetch(`${handle.url}/api/remote/command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'next', payload: {} }),
+      });
+      expect(cmdRes.status).toBe(200);
+      expect(await cmdRes.json()).toEqual({ ok: true, delivered: 1 });
+
+      await new Promise((r) => setTimeout(r, 40));
+      const h1Text = host1.chunks.join('');
+      const h2Text = host2.chunks.join('');
+      expect(h1Text).not.toContain('event: command');
+      expect(h2Text).toContain('event: command');
+      expect(h2Text).toContain('"type":"next"');
+    } finally {
+      host1?.req.destroy();
+      host2?.req.destroy();
       await new Promise<void>((resolve) => handle.server.close(() => resolve()));
     }
   });

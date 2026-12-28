@@ -29,6 +29,208 @@ const AUTH_FILE_NAME = 'auth-store.enc.json';
 const APP_STATE_FILE_NAME = 'app-state.json';
 const MAX_APP_STATE_BYTES = 64 * 1024;
 const MAX_APP_STATE_KEYS = 200;
+const GOOGLE_OAUTH_SCOPE = 'https://www.googleapis.com/auth/youtube.readonly';
+
+/** @type {Map<string, { verifier: string, clientId: string, clientSecret: string, redirectUri: string, createdAt: number }>} */
+const pendingGoogleOAuth = new Map();
+
+function cleanTrackTitle(rawTitle, channelName) {
+  const stripped = String(rawTitle || '')
+    .replace(
+      /\s*[\(\[](?:official\s*(?:music\s*)?video|official\s*audio|lyric\s*video|lyrics|visualizer|hd|4k|prod\.?[^\)\]]*)[\)\]]/gi,
+      '',
+    )
+    .replace(/\s*\|\s*official\s*(?:music\s*)?video/gi, '')
+    .trim();
+  const dashSplit = stripped.split(/\s+[-–—]\s+/);
+  if (dashSplit.length >= 2 && dashSplit[0].length <= 42) {
+    return {
+      artist: dashSplit[0].trim(),
+      title: dashSplit.slice(1).join(' - ').trim(),
+    };
+  }
+  return {
+    artist: String(channelName || '').replace(/\s*-\s*Topic$/i, '').trim() || 'YouTube',
+    title: stripped || String(rawTitle || 'Untitled'),
+  };
+}
+
+function base64Url(buf) {
+  return Buffer.from(buf)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+export function createGoogleOAuthStart({ clientId, clientSecret = '', redirectUri }) {
+  const cleanClientId = String(clientId || '').trim();
+  const cleanRedirect = String(redirectUri || '').trim();
+  if (!cleanClientId) {
+    const err = new Error('Enter your Google OAuth Client ID first');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/api\/auth\/youtube\/callback$/i.test(cleanRedirect)) {
+    const err = new Error('Invalid loopback redirect URI');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Prune stale sessions older than 15m
+  const now = Date.now();
+  for (const [k, v] of pendingGoogleOAuth.entries()) {
+    if (now - v.createdAt > 15 * 60_000) pendingGoogleOAuth.delete(k);
+  }
+
+  const verifier = base64Url(crypto.randomBytes(48));
+  const challenge = base64Url(crypto.createHash('sha256').update(verifier).digest());
+  const state = base64Url(crypto.randomBytes(24));
+
+  pendingGoogleOAuth.set(state, {
+    verifier,
+    clientId: cleanClientId,
+    clientSecret: String(clientSecret || '').trim(),
+    redirectUri: cleanRedirect,
+    createdAt: now,
+  });
+
+  const params = new URLSearchParams({
+    client_id: cleanClientId,
+    redirect_uri: cleanRedirect,
+    response_type: 'code',
+    scope: GOOGLE_OAUTH_SCOPE,
+    access_type: 'offline',
+    prompt: 'consent',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state,
+  });
+
+  return {
+    authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
+    redirectUri: cleanRedirect,
+    state,
+  };
+}
+
+export async function completeGoogleOAuthCallback(stateDir, { code, state, error }, fetchImpl = fetch) {
+  if (error) {
+    throw new Error(`Google sign-in cancelled: ${error}`);
+  }
+  const cleanState = String(state || '').trim();
+  const cleanCode = String(code || '').trim();
+  const session = pendingGoogleOAuth.get(cleanState);
+  pendingGoogleOAuth.delete(cleanState);
+
+  if (!session || !cleanCode) {
+    throw new Error('Google sign-in session expired or invalid. Start sign-in again from Cadence.');
+  }
+
+  const body = new URLSearchParams({
+    client_id: session.clientId,
+    code: cleanCode,
+    code_verifier: session.verifier,
+    grant_type: 'authorization_code',
+    redirect_uri: session.redirectUri,
+  });
+  if (session.clientSecret) {
+    body.set('client_secret', session.clientSecret);
+  }
+
+  const tokenRes = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  const tokenData = await tokenRes.json().catch(() => ({}));
+  if (!tokenRes.ok || !tokenData.access_token) {
+    throw new Error(
+      tokenData.error_description || tokenData.error || 'Google token exchange failed (check Client ID / Client Secret)',
+    );
+  }
+
+  let displayName = 'YouTube Account';
+  let handle = 'me';
+  let avatarUrl = '';
+  try {
+    const chRes = await fetchImpl(
+      'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true',
+      { headers: { Authorization: `Bearer ${tokenData.access_token}` } },
+    );
+    if (chRes.ok) {
+      const chData = await chRes.json();
+      const ch = chData.items?.[0];
+      if (ch?.snippet?.title) displayName = ch.snippet.title;
+      if (ch?.snippet?.customUrl) handle = ch.snippet.customUrl;
+      else if (ch?.id) handle = ch.id;
+      const thumb = ch?.snippet?.thumbnails?.default?.url || ch?.snippet?.thumbnails?.medium?.url || '';
+      if (thumb) avatarUrl = proxyThumbUrl(thumb);
+    }
+  } catch {
+    // non-fatal
+  }
+
+  saveProviderAuth(stateDir, 'youtube', {
+    accessToken: tokenData.access_token,
+    refreshToken: tokenData.refresh_token || '',
+    tokenExpiresAt: Date.now() + (Number(tokenData.expires_in) || 3600) * 1000,
+    clientId: session.clientId,
+    clientSecret: session.clientSecret,
+    displayName,
+    handle,
+    avatarUrl,
+  });
+
+  return { ok: true, displayName, handle };
+}
+
+export async function resolveVideoIdsOembed(videoIds, fetchImpl = fetch) {
+  const unique = Array.from(
+    new Set(
+      (Array.isArray(videoIds) ? videoIds : [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => /^[a-zA-Z0-9_-]{11}$/.test(id)),
+    ),
+  ).slice(0, 60);
+
+  const settled = await Promise.allSettled(
+    unique.map(async (videoId) => {
+      const thumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      let rawTitle = `YouTube Track (${videoId})`;
+      let author = 'YouTube';
+      try {
+        const res = await fetchImpl(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`,
+          { signal: AbortSignal.timeout(6000) },
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.title) rawTitle = String(data.title);
+          if (data?.author_name) author = String(data.author_name);
+        }
+      } catch {
+        // use defaults
+      }
+      const { artist, title } = cleanTrackTitle(rawTitle, author);
+      return {
+        id: `yt-${videoId}`,
+        title,
+        artist,
+        album: 'YouTube Playlist',
+        year: new Date().getFullYear(),
+        durationSec: 180,
+        coverUrl: proxyThumbUrl(thumb),
+        source: 'youtube',
+        youtubeVideoId: videoId,
+        externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+        isPreview: false,
+      };
+    }),
+  );
+
+  return settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+}
 
 export function resolveStateDir(stateDir) {
   return path.resolve(
@@ -163,7 +365,7 @@ export function getAuthStatus(stateDir) {
   const sp = store.spotify || null;
   return {
     youtube: {
-      connected: Boolean(yt && (yt.cookieHeader || yt.sapisid)),
+      connected: Boolean(yt && (yt.accessToken || yt.refreshToken || yt.cookieHeader || yt.sapisid)),
       displayName: yt?.displayName || null,
     },
     spotify: {
@@ -179,23 +381,39 @@ export function saveProviderAuth(stateDir, provider, payload = {}) {
   const cookieHeader = String(payload.cookieHeader || payload.cookie || payload.cookies || '').trim();
 
   if (prov === 'youtube') {
-    const sapisid =
-      String(payload.sapisid || payload.SAPISID || '').trim() ||
-      extractCookieValue(cookieHeader, '__Secure-3PAPISID') ||
-      extractCookieValue(cookieHeader, 'SAPISID');
-    if (!cookieHeader && !sapisid) {
-      const err = new Error('Missing YouTube cookies (SAPISID / Cookie header required)');
-      err.statusCode = 400;
-      throw err;
+    const accessToken = String(payload.accessToken || '').trim();
+    const refreshToken = String(payload.refreshToken || '').trim();
+    if (accessToken || refreshToken) {
+      store.youtube = {
+        accessToken: accessToken || store.youtube?.accessToken || '',
+        refreshToken: refreshToken || store.youtube?.refreshToken || '',
+        tokenExpiresAt: Number(payload.tokenExpiresAt) || store.youtube?.tokenExpiresAt || 0,
+        clientId: String(payload.clientId || store.youtube?.clientId || '').trim(),
+        clientSecret: String(payload.clientSecret ?? store.youtube?.clientSecret ?? '').trim(),
+        displayName: payload.displayName ? String(payload.displayName).trim() : store.youtube?.displayName || null,
+        handle: payload.handle ? String(payload.handle).trim() : store.youtube?.handle || null,
+        avatarUrl: payload.avatarUrl ? String(payload.avatarUrl).trim() : store.youtube?.avatarUrl || null,
+        updatedAt: Date.now(),
+      };
+    } else {
+      const sapisid =
+        String(payload.sapisid || payload.SAPISID || '').trim() ||
+        extractCookieValue(cookieHeader, '__Secure-3PAPISID') ||
+        extractCookieValue(cookieHeader, 'SAPISID');
+      if (!cookieHeader && !sapisid) {
+        const err = new Error('Missing YouTube credentials (OAuth token or session cookies required)');
+        err.statusCode = 400;
+        throw err;
+      }
+      store.youtube = {
+        cookieHeader: cookieHeader || `SAPISID=${sapisid}; __Secure-3PAPISID=${sapisid}`,
+        sapisid,
+        displayName: payload.displayName ? String(payload.displayName).trim() : store.youtube?.displayName || null,
+        handle: payload.handle ? String(payload.handle).trim() : store.youtube?.handle || null,
+        avatarUrl: payload.avatarUrl ? String(payload.avatarUrl).trim() : store.youtube?.avatarUrl || null,
+        updatedAt: Date.now(),
+      };
     }
-    store.youtube = {
-      cookieHeader: cookieHeader || `SAPISID=${sapisid}; __Secure-3PAPISID=${sapisid}`,
-      sapisid,
-      displayName: payload.displayName ? String(payload.displayName).trim() : store.youtube?.displayName || null,
-      handle: payload.handle ? String(payload.handle).trim() : store.youtube?.handle || null,
-      avatarUrl: payload.avatarUrl ? String(payload.avatarUrl).trim() : store.youtube?.avatarUrl || null,
-      updatedAt: Date.now(),
-    };
   } else {
     const spDc =
       String(payload.sp_dc || payload.spDc || '').trim() ||
@@ -737,6 +955,148 @@ async function syncSpotifyPrivatePlaylists(stateDir, spAuth, fetchImpl) {
   };
 }
 
+async function refreshGoogleAccessTokenIfNeeded(stateDir, ytAuth, fetchImpl) {
+  let token = String(ytAuth.accessToken || '').trim();
+  const expiresAt = Number(ytAuth.tokenExpiresAt || 0);
+  if (token && (!expiresAt || Date.now() < expiresAt - 60_000)) {
+    return token;
+  }
+  if (!ytAuth.refreshToken || !ytAuth.clientId) {
+    if (token) return token;
+    const err = new Error('YouTube OAuth session expired. Please sign in again.');
+    err.statusCode = 401;
+    throw err;
+  }
+  const body = new URLSearchParams({
+    client_id: ytAuth.clientId,
+    refresh_token: ytAuth.refreshToken,
+    grant_type: 'refresh_token',
+  });
+  if (ytAuth.clientSecret) body.set('client_secret', ytAuth.clientSecret);
+
+  const res = await fetchImpl('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.access_token) {
+    const err = new Error('YouTube OAuth token refresh failed. Please sign in again.');
+    err.statusCode = 401;
+    throw err;
+  }
+  token = data.access_token;
+  saveProviderAuth(stateDir, 'youtube', {
+    ...ytAuth,
+    accessToken: token,
+    tokenExpiresAt: Date.now() + (Number(data.expires_in) || 3600) * 1000,
+  });
+  return token;
+}
+
+async function syncYouTubeOAuthPlaylists(stateDir, ytAuth, fetchImpl) {
+  const token = await refreshGoogleAccessTokenIfNeeded(stateDir, ytAuth, fetchImpl);
+  const headers = { Authorization: `Bearer ${token}` };
+
+  const fetchItems = async (playlistId, albumName) => {
+    const res = await fetchImpl(
+      `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet,contentDetails&playlistId=${encodeURIComponent(playlistId)}&maxResults=50`,
+      { headers },
+    );
+    if (!res.ok) return [];
+    const data = await res.json();
+    const seen = new Set();
+    const tracks = [];
+    for (const item of data.items || []) {
+      const videoId = item?.contentDetails?.videoId || item?.snippet?.resourceId?.videoId || '';
+      if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId) || seen.has(videoId)) continue;
+      const rawTitle = String(item?.snippet?.title || '').trim();
+      if (!rawTitle || rawTitle === 'Deleted video' || rawTitle === 'Private video') continue;
+      seen.add(videoId);
+      const channel = String(item?.snippet?.videoOwnerChannelTitle || item?.snippet?.channelTitle || 'YouTube');
+      const { artist, title } = cleanTrackTitle(rawTitle, channel);
+      const thumb =
+        item?.snippet?.thumbnails?.high?.url ||
+        item?.snippet?.thumbnails?.medium?.url ||
+        `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      tracks.push({
+        id: `yt-${videoId}`,
+        title,
+        artist,
+        album: albumName,
+        year: new Date().getFullYear(),
+        durationSec: 180,
+        coverUrl: proxyThumbUrl(thumb),
+        source: 'youtube',
+        youtubeVideoId: videoId,
+        externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+        isPreview: false,
+      });
+    }
+    return tracks;
+  };
+
+  const plRes = await fetchImpl(
+    'https://www.googleapis.com/youtube/v3/playlists?part=snippet,status&mine=true&maxResults=25',
+    { headers },
+  );
+  if (plRes.status === 401 || plRes.status === 403) {
+    const err = new Error('YouTube API authorization expired or YouTube Data API v3 is not enabled for this Client ID.');
+    err.statusCode = 401;
+    throw err;
+  }
+
+  const playlists = [];
+
+  // Pull Liked Videos ("LL")
+  const likedTracks = await fetchItems('LL', 'Liked Music');
+  if (likedTracks.length > 0) {
+    playlists.push({
+      id: 'liked-music',
+      name: 'Liked Music',
+      source: 'youtube',
+      sourceUrl: 'https://music.youtube.com/playlist?list=LM',
+      coverUrl: likedTracks[0]?.coverUrl,
+      tracks: likedTracks,
+    });
+  }
+
+  if (plRes.ok) {
+    const plData = await plRes.json();
+    const list = (plData.items || []).filter((p) => Boolean(p?.id)).slice(0, 15);
+    const settled = await Promise.allSettled(
+      list.map(async (pl) => {
+        const name = String(pl.snippet?.title || 'YouTube Playlist').trim();
+        const tracks = await fetchItems(pl.id, name);
+        if (tracks.length === 0) return null;
+        const cover = pl.snippet?.thumbnails?.high?.url || pl.snippet?.thumbnails?.medium?.url || '';
+        return {
+          id: pl.id,
+          name,
+          source: 'youtube',
+          sourceUrl: `https://music.youtube.com/playlist?list=${encodeURIComponent(pl.id)}`,
+          coverUrl: cover ? proxyThumbUrl(cover) : tracks[0]?.coverUrl,
+          tracks,
+        };
+      }),
+    );
+    for (const s of settled) {
+      if (s.status === 'fulfilled' && s.value) playlists.push(s.value);
+    }
+  }
+
+  return {
+    account: {
+      platform: 'youtube',
+      handle: ytAuth.handle || 'me',
+      displayName: ytAuth.displayName || 'YouTube Account',
+      avatarUrl: ytAuth.avatarUrl || undefined,
+      authenticated: true,
+    },
+    playlists,
+  };
+}
+
 export async function syncPrivatePlaylists(stateDir, provider, options = {}) {
   const prov = normalizeProvider(provider);
   const fetchImpl = options.fetchImpl || fetch;
@@ -750,6 +1110,9 @@ export async function syncPrivatePlaylists(stateDir, provider, options = {}) {
   }
 
   if (prov === 'youtube') {
+    if (auth.accessToken || auth.refreshToken) {
+      return syncYouTubeOAuthPlaylists(stateDir, auth, fetchImpl);
+    }
     return syncYouTubePrivatePlaylists(stateDir, auth, fetchImpl);
   }
   return syncSpotifyPrivatePlaylists(stateDir, auth, fetchImpl);

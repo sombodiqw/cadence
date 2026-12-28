@@ -14,10 +14,10 @@ const MANIFEST_PATH = path.join(ANDROID_DIR, 'AndroidManifest.xml');
 const BUILD_DIR = path.join(ANDROID_DIR, '.build');
 const RELEASE_DIR = path.join(ROOT_DIR, 'release');
 const KEYSTORE_PATH = path.join(ANDROID_DIR, 'cadence-release.keystore');
-const OUTPUT_APK = path.join(RELEASE_DIR, 'Cadence-Remote-1.2.0.apk');
+const OUTPUT_APK = path.join(RELEASE_DIR, 'Cadence-Remote-1.2.1.apk');
 
 const VERSION_CODE = '120';
-const VERSION_NAME = '1.2.0';
+const VERSION_NAME = '1.2.1';
 const MIN_SDK = '24';
 const TARGET_SDK = '34';
 const KEY_ALIAS = 'cadence';

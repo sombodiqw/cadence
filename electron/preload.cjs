@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('cadenceDesktop', {
   setFullscreen: (flag) => ipcRenderer.invoke('desktop:setFullscreen', Boolean(flag)),
   setPlaybackActive: (playing) => ipcRenderer.invoke('desktop:setPlaybackActive', Boolean(playing)),
   minimizeToTray: () => ipcRenderer.invoke('desktop:minimizeToTray'),
+  openExternalUrl: (url) => ipcRenderer.invoke('desktop:openExternal', String(url || '')),
   signInAccount: (provider) => ipcRenderer.invoke('auth:signIn', provider),
   signOutAccount: (provider) => ipcRenderer.invoke('auth:signOut', provider),
   ytAudioLoad: (videoId, startSec, autoPlay) =>

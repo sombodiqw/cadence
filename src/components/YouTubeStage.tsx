@@ -277,7 +277,12 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
             }
           },
           onError: (e) => {
-            // Immediately hide the iframe so YouTube's "This video is unavailable" box never shows
+            // Immediately stop & hide the iframe so YouTube's "This video is unavailable" box or background audio never lingers
+            try {
+              playerRef.current?.stopVideo();
+            } catch {
+              // ignore
+            }
             if (FATAL_YT_CODES.has(e.data) || e.data > 0) {
               setUnavailable(true);
               callbacksRef.current.onUnavailable?.(e.data);
@@ -308,6 +313,11 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
       const state = playerRef.current?.getPlayerState?.();
       const playingState = window.YT?.PlayerState?.PLAYING ?? 1;
       if (state !== playingState) {
+        try {
+          playerRef.current?.stopVideo();
+        } catch {
+          // ignore
+        }
         setUnavailable(true);
         callbacksRef.current.onUnavailable?.(150);
       }

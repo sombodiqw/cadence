@@ -38,6 +38,7 @@ export interface CadenceDesktopAPI {
   setFullscreen: (flag: boolean) => Promise<boolean>;
   setPlaybackActive: (playing: boolean) => Promise<{ active: boolean } | void>;
   minimizeToTray: () => Promise<boolean | void>;
+  openExternalUrl?: (url: string) => Promise<boolean>;
   signInAccount: (provider: DesktopAuthProvider) => Promise<DesktopAuthResult>;
   signOutAccount: (provider: DesktopAuthProvider) => Promise<DesktopAuthResult>;
   ytAudioLoad: (videoId: string, startSec?: number, autoPlay?: boolean) => Promise<{ ok: boolean }>;
@@ -138,6 +139,18 @@ export async function minimizeToTray(): Promise<void> {
   if (native) {
     await native.minimizeToTray();
   }
+}
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  const native = getNativeBridge();
+  if (native?.openExternalUrl) {
+    return native.openExternalUrl(url);
+  }
+  if (typeof window !== 'undefined' && /^https:\/\//i.test(url)) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return true;
+  }
+  return false;
 }
 
 export async function signInAccount(provider: DesktopAuthProvider): Promise<DesktopAuthResult> {
@@ -253,6 +266,7 @@ export const desktopBridge = {
   setFullscreen,
   setPlaybackActive,
   minimizeToTray,
+  openExternalUrl,
   signInAccount,
   signOutAccount,
   ytAudioLoad,

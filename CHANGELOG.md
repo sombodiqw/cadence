@@ -2,6 +2,13 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [1.2.1] - 2026-12-28
+
+### Fixed
+
+- **Android APK Dual-Playback & Song Lockup Fix**: Enforced a strict single-active-audio-backend invariant across Electron's YouTube Audio Engine (`electron/ytAudioEngine.mjs`), Web Audio `AudioEngine`, and `YouTubeStage` — muting and unloading (`about:blank`) on `stop()`/transitions, honoring mid-load pauses, preventing YouTube SPA autoplay drift and `ERR_ABORTED` fallthrough, adding a 10-second unplayable/stall failover watchdog, adding `AudioEngine.stop()` to kill delayed error events, delivering `/api/remote/command` strictly to the single active host SSE stream, and throttling/deduplicating rapid APK remote taps and volume drags.
+- **Google Private YouTube Sign-In Compatibility**: Replaced the embedded Electron Google login window (blocked by Google's `"This browser or app may not be secure"` policy) with official RFC 8252 **System Browser Google OAuth 2.0 PKCE** (`/api/auth/youtube/start`, `/api/auth/youtube/callback`, YouTube Data API v3 `mine=true` + Liked Videos) plus zero-setup **Google Takeout YouTube CSV** playlist import (`/api/resolve-video-ids`).
+
 ## [1.2.0] - 2026-12-28
 
 ### Added
