@@ -243,7 +243,7 @@ const DSP_INJECT_SCRIPT = `(() => {
     },
     poll() {
       const errEl = document.querySelector('.ytp-error-content-wrap-reason, yt-playability-error-supported-renderers');
-      if (errEl && errEl.textContent && errEl.textContent.trim().length > 0) {
+      if (errEl && errEl.offsetParent !== null && errEl.textContent && errEl.textContent.trim().length > 0) {
         return { blocked: true, message: errEl.textContent.trim().slice(0, 140) };
       }
 
@@ -562,13 +562,19 @@ export function createElectronYtAudioEngine(getMainWindow) {
     const win = await ensureAudioWindow();
     if (token !== loadToken) return { ok: false };
 
-    // Silence any previously loaded YouTube audio immediately before navigating
+    // Silence any previously loaded YouTube audio immediately before navigating.
+    // Never call executeJavaScript on a brand-new window before its first loadURL (it waits forever for dom-ready).
     try {
       win.webContents.setAudioMuted(true);
-      await win.webContents.executeJavaScript(
-        'document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
-        true,
-      );
+      const prevUrl = win.webContents.getURL();
+      if (prevUrl && prevUrl !== 'about:blank' && !win.webContents.isLoading()) {
+        void win.webContents
+          .executeJavaScript(
+            'document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
+            true,
+          )
+          .catch(() => {});
+      }
     } catch {
       // ignore if previous page is not ready
     }
@@ -676,10 +682,15 @@ export function createElectronYtAudioEngine(getMainWindow) {
     if (audioWin && !audioWin.isDestroyed()) {
       try {
         audioWin.webContents.setAudioMuted(true);
-        await audioWin.webContents.executeJavaScript(
-          'window.__cadenceYtCmd?.pause(); document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
-          true,
-        );
+        const curUrl = audioWin.webContents.getURL();
+        if (curUrl && curUrl !== 'about:blank' && !audioWin.webContents.isLoading()) {
+          void audioWin.webContents
+            .executeJavaScript(
+              'window.__cadenceYtCmd?.pause(); document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
+              true,
+            )
+            .catch(() => {});
+        }
       } catch {
         // ignore
       }
