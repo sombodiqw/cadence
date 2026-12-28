@@ -3,6 +3,7 @@ dist/
 release/
 replica/
 android-app/build/
+android-app/.build/
 android-app/*.keystore
 *.tsbuildinfo
 .env
