@@ -73,13 +73,3 @@ export async function searchMusicVideos(
   if (items.length > 0) videoCache.set(key, items);
   return items;
 }
-
-export const DEMO_VIDEO_QUERIES: Record<string, string> = {
-  'amber-avenue': 'The Weeknd Blinding Lights',
-  'neon-horizon': 'Daft Punk Instant Crush',
-  'velvet-orbit': 'Frank Ocean Nights',
-  'emerald-static': 'Billie Eilish Bad Guy',
-  'solar-drift': 'Tame Impala The Less I Know',
-  'cobalt-echo': 'Travis Scott Goosebumps',
-  'terracotta-haze': 'SZA Kill Bill',
-};

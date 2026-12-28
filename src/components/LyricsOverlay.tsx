@@ -1,4 +1,4 @@
-import { CloudDownload, Image as ImageIcon, Minus, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { CloudDownload, Image as ImageIcon, Minus, Music2, Plus, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AppLanguage, LYRIC_STYLES, LyricLine, LyricStyle, Track } from '../types';
 import { getStrings } from '../utils/i18n';
@@ -174,7 +174,7 @@ export function LyricsOverlay({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-pill rounded-full px-3 py-1 flex items-center gap-2 text-xs shrink-0">
+          <div className="command-surface rounded-full px-3 py-1 flex items-center gap-2 text-xs shrink-0">
             <span className="text-white/60 whitespace-nowrap">Timing</span>
             <button
               type="button"
@@ -259,12 +259,21 @@ export function LyricsOverlay({
       <div className="flex-1 flex items-center justify-center gap-10 overflow-hidden max-w-6xl w-full mx-auto min-h-0">
         {showAlbum && (
           <div className="hidden lg:flex flex-col items-center gap-3 w-[240px] shrink-0">
-            <img
-              src={track.coverUrl}
-              alt={track.title}
-              style={{ boxShadow: `0 24px 60px rgba(0,0,0,0.6), 0 0 36px ${accentHex}38` }}
-              className="w-56 h-56 rounded-3xl object-cover border border-white/18"
-            />
+            {track.coverUrl ? (
+              <img
+                src={track.coverUrl}
+                alt={track.title}
+                style={{ boxShadow: `0 24px 60px rgba(0,0,0,0.6), 0 0 36px ${accentHex}38` }}
+                className="w-56 h-56 rounded-3xl object-cover border border-white/18"
+              />
+            ) : (
+              <div
+                style={{ boxShadow: `0 24px 60px rgba(0,0,0,0.6), 0 0 36px ${accentHex}38` }}
+                className="w-56 h-56 rounded-3xl border border-white/18 bg-white/[0.06] flex items-center justify-center text-white/40"
+              >
+                <Music2 className="h-14 w-14" />
+              </div>
+            )}
             <div className="text-center">
               <div className="text-sm font-bold text-white">{track.title}</div>
               <div className="text-xs text-white/60">{track.artist}</div>
@@ -391,7 +400,7 @@ export function LyricsOverlay({
         <div
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 glass-panel rounded-2xl p-2 w-52 flex flex-col gap-1 text-xs shadow-2xl"
+          className="fixed z-50 command-surface rounded-2xl p-2 w-52 flex flex-col gap-1 text-xs"
         >
           <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55">
             Lyrics Timing ({offsetMs >= 0 ? `+${offsetMs}ms` : `${offsetMs}ms`})

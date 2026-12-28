@@ -1,5 +1,6 @@
 import { Check, Search } from 'lucide-react';
-import { RefObject, useEffect, useRef } from 'react';
+import { CSSProperties, RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { MusicSource } from '../types';
 import { PlatformIcon } from './BrandIcons';
 
@@ -31,6 +32,11 @@ const SOURCE_OPTIONS: SourceOption[] = [
   { id: 'local', label: 'Local Files', dotHex: '#94a3b8' },
 ];
 
+const VIEWPORT_PAD = 12;
+const ANCHOR_GAP = 10;
+const DEFAULT_MENU_W = 224;
+const DEFAULT_MENU_H = 348;
+
 export function SourcePopover({
   open,
   activeSource,
@@ -42,6 +48,57 @@ export function SourcePopover({
   className = '',
 }: SourcePopoverProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [posStyle, setPosStyle] = useState<CSSProperties | null>(null);
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPosStyle(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const rect = anchorRef?.current?.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const menuW = menuRef.current?.offsetWidth || DEFAULT_MENU_W;
+      const menuH = menuRef.current?.offsetHeight || DEFAULT_MENU_H;
+
+      if (!rect) {
+        setPosStyle({ left: VIEWPORT_PAD, bottom: 84 });
+        return;
+      }
+
+      const left = Math.max(
+        VIEWPORT_PAD,
+        Math.min(rect.left, vw - menuW - VIEWPORT_PAD),
+      );
+
+      const spaceAbove = rect.top - ANCHOR_GAP - VIEWPORT_PAD;
+      const spaceBelow = vh - rect.bottom - ANCHOR_GAP - VIEWPORT_PAD;
+
+      if (spaceAbove >= menuH || spaceAbove >= spaceBelow) {
+        setPosStyle({
+          left,
+          bottom: Math.max(VIEWPORT_PAD, vh - rect.top + ANCHOR_GAP),
+          maxHeight: Math.max(160, spaceAbove),
+        });
+      } else {
+        setPosStyle({
+          left,
+          top: Math.max(VIEWPORT_PAD, rect.bottom + ANCHOR_GAP),
+          maxHeight: Math.max(160, spaceBelow),
+        });
+      }
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open, anchorRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,16 +126,17 @@ export function SourcePopover({
     };
   }, [open, anchorRef, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       ref={menuRef}
       role="menu"
       aria-label="Select music source"
-      className={`absolute bottom-full left-0 mb-2.5 z-50 w-56 glass-panel rounded-2xl overflow-hidden shadow-2xl ${className}`}
+      style={posStyle ?? { left: VIEWPORT_PAD, bottom: 84, visibility: 'hidden' }}
+      className={`fixed z-50 w-56 command-surface rounded-2xl overflow-y-auto ${className}`}
     >
-      <div className="bg-[#090c14]/65 p-1.5">
+      <div className="p-1.5">
         <div className="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-white/45">
           Music Source
         </div>
@@ -135,6 +193,7 @@ export function SourcePopover({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

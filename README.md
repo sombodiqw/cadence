@@ -1,4 +1,4 @@
-# Cadence v1.0.0
+# Cadence v1.1.0
 
 Cadence is a standalone local-first web music player with Liquid Glass themes, beat-reactive visual effects, live music-video wallpapers, universal catalog search, synced lyrics, and a 10-band Web Audio equalizer.
 
@@ -17,7 +17,7 @@ Cadence is a standalone local-first web music player with Liquid Glass themes, b
 
 ### Windows Installer (Recommended — No Node.js Required)
 
-Run **`release/Cadence-Setup-1.0.0.exe`** to install Cadence as a native Windows desktop app with Start Menu & Desktop shortcuts and an uninstaller.
+Run **`release/Cadence-Setup-1.1.0.exe`** to install Cadence as a native Windows desktop app with Start Menu & Desktop shortcuts and an uninstaller.
 
 ### Standalone Web Mode (Windows / macOS / Linux)
 
@@ -82,7 +82,7 @@ PORT=8080 npm start
 | `npm test` | Run unit tests with Vitest |
 | `npm run replica:check` | Run WCAG contrast, feature parity, and brand hygiene checks |
 | `npm run release` | Run full build, test suite, and release verification checks |
-| `npm run dist:win` | Build Windows NSIS desktop installer (`release/Cadence-Setup-1.0.0.exe`) |
+| `npm run dist:win` | Build Windows NSIS desktop installer (`release/Cadence-Setup-1.1.0.exe`) |
 
 ## Standalone Server API
 

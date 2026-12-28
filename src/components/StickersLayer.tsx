@@ -107,7 +107,7 @@ export function StickersLayer({ enabled, stickers, onUpdateSticker, onRemoveStic
   if (!enabled || stickers.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-25 overflow-hidden">
+    <div className="pointer-events-none fixed inset-0 z-[15] overflow-hidden">
       {stickers.map((s) => (
         <div
           key={s.id}

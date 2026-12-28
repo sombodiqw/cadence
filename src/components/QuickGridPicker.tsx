@@ -5,6 +5,7 @@ import {
   Disc3,
   Film,
   LayoutGrid,
+  Music2,
   Play,
   X,
 } from 'lucide-react';
@@ -201,11 +202,11 @@ export function QuickGridPicker({
       aria-modal="true"
       aria-label="Quick visual selector"
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/30 backdrop-blur-[4px] flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 menu-backdrop flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="glass-panel rounded-3xl w-full max-w-[520px] p-3.5 sm:p-4 shadow-2xl"
+        className="command-surface rounded-2xl w-full max-w-[520px] p-3.5 sm:p-4"
       >
         {/* Top pill tab bar + close */}
         <div className="flex items-center justify-between gap-2 mb-3.5">
@@ -250,65 +251,80 @@ export function QuickGridPicker({
 
         {/* 3x3 Frosted Glass Visual Tile Grid */}
         {tab === 'tracks' && (
-          <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-            {pagedTracks.map((track) => {
-              const active = track.id === activeTrackId;
-              return (
-                <button
-                  key={track.id}
-                  type="button"
-                  title={`${track.title} — ${track.artist} (${formatSourceLabel(track.source)})`}
-                  onClick={() => {
-                    onSelectTrack(track.id);
-                    onClose();
-                  }}
-                  style={
-                    active
-                      ? { borderColor: accentHex, boxShadow: `0 0 22px ${accentHex}40` }
-                      : undefined
-                  }
-                  className="group relative aspect-square rounded-2xl overflow-hidden border border-white/18 bg-white/[0.06] text-left transition hover:scale-[1.02] hover:border-white/40"
-                >
-                  <img
-                    src={track.coverUrl}
-                    alt={track.title}
-                    className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/10" />
+          <>
+            {pagedTracks.length === 0 ? (
+              <div className="rounded-2xl border border-white/14 bg-white/[0.05] py-12 px-4 text-center flex flex-col items-center gap-2.5">
+                <Music2 className="h-7 w-7 text-white/40" />
+                <div className="text-xs text-white/70">No tracks in your queue yet.</div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                {pagedTracks.map((track) => {
+                  const active = track.id === activeTrackId;
+                  return (
+                    <button
+                      key={track.id}
+                      type="button"
+                      title={`${track.title} — ${track.artist} (${formatSourceLabel(track.source)})`}
+                      onClick={() => {
+                        onSelectTrack(track.id);
+                        onClose();
+                      }}
+                      style={
+                        active
+                          ? { borderColor: accentHex, boxShadow: `0 0 22px ${accentHex}40` }
+                          : undefined
+                      }
+                      className="group relative aspect-square rounded-2xl overflow-hidden border border-white/18 bg-white/[0.06] text-left transition hover:scale-[1.02] hover:border-white/40"
+                    >
+                      {track.coverUrl ? (
+                        <img
+                          src={track.coverUrl}
+                          alt={track.title}
+                          className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
+                        />
+                      ) : (
+                        <div className="h-full w-full flex items-center justify-center bg-white/[0.05] text-white/40">
+                          <Music2 className="h-7 w-7" />
+                        </div>
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-black/10" />
 
-                  <div className="absolute top-2 right-2">
-                    {active ? (
-                      <span
-                        style={{ backgroundColor: accentHex, color: '#06131c' }}
-                        className="h-6 w-6 rounded-full flex items-center justify-center shadow"
-                      >
-                        {isPlaying ? (
-                          <span className="flex items-end gap-[2px] h-2.5">
-                            <span className="w-[2px] h-full bg-current rounded-full eq-bar-1" />
-                            <span className="w-[2px] h-full bg-current rounded-full eq-bar-2" />
-                            <span className="w-[2px] h-full bg-current rounded-full eq-bar-3" />
+                      <div className="absolute top-2 right-2">
+                        {active ? (
+                          <span
+                            style={{ backgroundColor: accentHex, color: '#06131c' }}
+                            className="h-6 w-6 rounded-full flex items-center justify-center shadow"
+                          >
+                            {isPlaying ? (
+                              <span className="flex items-end gap-[2px] h-2.5">
+                                <span className="w-[2px] h-full bg-current rounded-full eq-bar-1" />
+                                <span className="w-[2px] h-full bg-current rounded-full eq-bar-2" />
+                                <span className="w-[2px] h-full bg-current rounded-full eq-bar-3" />
+                              </span>
+                            ) : (
+                              <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                            )}
                           </span>
                         ) : (
-                          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                          <span className="h-6 w-6 rounded-full bg-black/50 backdrop-blur-md border border-white/20 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition">
+                            <Play className="h-3 w-3 fill-current ml-0.5" />
+                          </span>
                         )}
-                      </span>
-                    ) : (
-                      <span className="h-6 w-6 rounded-full bg-black/50 backdrop-blur-md border border-white/20 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition">
-                        <Play className="h-3 w-3 fill-current ml-0.5" />
-                      </span>
-                    )}
-                  </div>
+                      </div>
 
-                  <div className="absolute inset-x-0 bottom-0 p-2">
-                    <div className="text-[11px] sm:text-xs font-semibold text-white truncate leading-tight">
-                      {track.title}
-                    </div>
-                    <div className="text-[10px] text-white/65 truncate">{track.artist}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                      <div className="absolute inset-x-0 bottom-0 p-2">
+                        <div className="text-[11px] sm:text-xs font-semibold text-white truncate leading-tight">
+                          {track.title}
+                        </div>
+                        <div className="text-[10px] text-white/65 truncate">{track.artist}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
 
         {tab === 'layouts' && (

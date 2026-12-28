@@ -40,8 +40,13 @@ export function EqPopover({
       role="dialog"
       aria-modal="true"
       aria-label="10-band equalizer and sound effects"
-      className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 w-[94vw] max-w-[650px] glass-panel rounded-3xl p-5"
+      onClick={onClose}
+      className="fixed inset-0 z-50 menu-backdrop flex items-end sm:items-center justify-center p-4"
     >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="command-surface rounded-2xl w-full max-w-[650px] p-5"
+      >
       <div className="flex items-center justify-between mb-4">
         <div>
           <h2 className="text-sm font-bold text-white">Sound Effects & 10-Band EQ</h2>
@@ -181,6 +186,7 @@ export function EqPopover({
             </div>
           );
         })}
+      </div>
       </div>
     </div>
   );

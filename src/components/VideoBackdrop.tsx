@@ -9,6 +9,7 @@ interface VideoBackdropProps {
   pauseOnAudioPause: boolean;
   dim: number;
   blurPx: number;
+  onVideoElement?: (el: HTMLVideoElement | null) => void;
 }
 
 export function VideoBackdrop({
@@ -18,6 +19,7 @@ export function VideoBackdrop({
   pauseOnAudioPause,
   dim,
   blurPx,
+  onVideoElement,
 }: VideoBackdropProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -27,6 +29,15 @@ export function VideoBackdrop({
     setLoaded(false);
     setFailed(false);
   }, [video?.videoUrl]);
+
+  useEffect(() => {
+    if (!enabled || !video || !video.videoUrl || failed) {
+      onVideoElement?.(null);
+      return;
+    }
+    onVideoElement?.(videoRef.current);
+    return () => onVideoElement?.(null);
+  }, [enabled, video, failed, loaded, onVideoElement]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -111,6 +122,13 @@ export function VideoSwitcherModal({
 }: VideoSwitcherModalProps) {
   const [query, setQuery] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const raf = window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [open]);
 
   if (!open) return null;
 
@@ -121,11 +139,11 @@ export function VideoSwitcherModal({
       role="dialog"
       aria-modal="true"
       aria-label="Live video wallpaper switcher and history"
-      className="fixed inset-0 z-50 bg-black/58 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 menu-backdrop flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="glass-panel rounded-3xl w-full max-w-[680px] max-h-[84vh] flex flex-col overflow-hidden"
+        className="command-surface rounded-2xl w-full max-w-[680px] max-h-[84vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/12">
@@ -158,8 +176,8 @@ export function VideoSwitcherModal({
           <div className="flex-1 min-w-[200px] flex items-center gap-2 rounded-full bg-white/8 border border-white/14 px-3.5 py-1.5">
             <Search className="h-3.5 w-3.5 text-white/55" />
             <input
+              ref={searchInputRef}
               type="text"
-              autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search music video by artist or song…"

@@ -126,7 +126,36 @@ export interface Track {
   synth?: SynthSpec;
   lyrics: LyricLine[];
   liked?: boolean;
+  addedBy?: 'user' | 'playlist' | 'smart-shuffle';
 }
+
+export type StandbyStyle = 'clock' | 'minimal' | 'ambient-orb';
+export type SettingsFocusTarget =
+  | null
+  | 'look'
+  | 'glow'
+  | 'clock'
+  | 'video'
+  | 'lyrics'
+  | 'standby'
+  | 'playback'
+  | 'accounts';
+
+export const IDLE_TRACK: Track = {
+  id: '__idle__',
+  title: 'Nothing playing',
+  artist: 'Search music or connect an account',
+  album: 'Cadence',
+  year: new Date().getFullYear(),
+  durationSec: 0,
+  coverUrl: '',
+  accentHex: '#38bdf8',
+  secondaryHex: '#f59e0b',
+  backdropGradient: ['#0c1220', '#0a0d16', '#06070b'],
+  source: 'all',
+  lyrics: [],
+  liked: false,
+};
 
 export interface VideoWallpaperItem {
   id: string;
@@ -166,6 +195,15 @@ export interface AudioMetrics {
   peak: boolean;
 }
 
+export interface VideoEdgePalette {
+  primary: [number, number, number];
+  secondary: [number, number, number];
+  top: [number, number, number];
+  bottom: [number, number, number];
+  left: [number, number, number];
+  right: [number, number, number];
+}
+
 export interface PlayerSettings {
   skin: PlayerSkin;
   theme: ThemeId;
@@ -180,6 +218,7 @@ export interface PlayerSettings {
 
   // Edge glow customization (22 effects, high-FPS)
   edgeLightEnabled: boolean;
+  edgeSyncToVideo: boolean;
   edgeStyle: EdgeLightStyle;
   edgePlacement: EdgePlacement;
   edgeThickness: number;
@@ -209,6 +248,11 @@ export interface PlayerSettings {
   clockGlassPill: boolean;
   clockPosition: ClockPosition;
 
+  // Standby screen (idle timer when music is paused/stopped)
+  standbyEnabled: boolean;
+  standbyTimeoutMin: number;
+  standbyStyle: StandbyStyle;
+
   // Dock, stickers, wallpaper, lyrics, playback & audio FX
   dockBadgeEnabled: boolean;
   stickersEnabled: boolean;
@@ -223,6 +267,7 @@ export interface PlayerSettings {
   muted: boolean;
   repeatMode: 'off' | 'all' | 'one';
   shuffle: boolean;
+  smartShuffle: boolean;
   eqBands: number[];
   fxPreset: FxPreset;
   fxSpeed: number; // 0.65..1.45
@@ -286,11 +331,11 @@ export const THEME_META: Array<{
 ];
 
 export const CLOCK_FONT_META: Array<{ id: ClockFontStyle; label: string; note: string }> = [
-  { id: 'glass', label: 'Liquid Glass', note: 'Refractive frosted glass numerals' },
-  { id: 'condensed', label: 'Editorial Tall', note: 'Classic tall condensed display' },
+  { id: 'glass', label: 'Liquid Glass', note: 'Frosted glass numerals' },
+  { id: 'condensed', label: 'Editorial Tall', note: 'Tall condensed display' },
   { id: 'serif', label: 'Cinema Serif', note: 'Refined editorial serif' },
-  { id: 'mono', label: 'Studio Mono', note: 'Precision tabular numerals' },
-  { id: 'rounded', label: 'Modern Bold', note: 'Clean geometric display' },
+  { id: 'mono', label: 'Studio Mono', note: 'Precision tabular mono' },
+  { id: 'rounded', label: 'Modern Bold', note: 'Clean geometric bold' },
   { id: 'outline', label: 'Neon Outline', note: 'Hollow luminous stroke' },
 ];
 
@@ -381,6 +426,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   lyricsColorChoice: 'album-primary',
 
   edgeLightEnabled: true,
+  edgeSyncToVideo: true,
   edgeStyle: 'ambient',
   edgePlacement: 'all',
   edgeThickness: 26,
@@ -408,6 +454,10 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   clockGlassPill: false,
   clockPosition: 'auto',
 
+  standbyEnabled: true,
+  standbyTimeoutMin: 5,
+  standbyStyle: 'clock',
+
   dockBadgeEnabled: true,
   stickersEnabled: true,
   wallpaperStyle: 'video',
@@ -421,6 +471,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   muted: false,
   repeatMode: 'all',
   shuffle: false,
+  smartShuffle: true,
   eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   fxPreset: 'flat',
   fxSpeed: 1.0,

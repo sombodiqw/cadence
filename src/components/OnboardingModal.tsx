@@ -59,9 +59,9 @@ export function OnboardingModal({
       role="dialog"
       aria-modal="true"
       aria-label="Cadence first-run setup guide"
-      className="fixed inset-0 z-50 bg-black/48 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 menu-backdrop flex items-center justify-center p-4"
     >
-      <div className="glass-panel rounded-[28px] w-full max-w-[600px] overflow-hidden flex flex-col shadow-2xl">
+      <div className="command-surface rounded-[24px] w-full max-w-[600px] overflow-hidden flex flex-col shadow-2xl">
         {/* Top bar: brand + step progress + skip */}
         <div className="flex items-center justify-between gap-3 px-6 pt-5 pb-3 border-b border-white/10">
           <div className="flex items-center gap-2.5">

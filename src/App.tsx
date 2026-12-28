@@ -1,9 +1,10 @@
-import { ChevronLeft, ChevronRight, Film, HelpCircle, Keyboard, ListMusic, Library, Palette, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Film, HelpCircle, Keyboard, ListMusic, Library, Palette, Search, Settings as SettingsIcon, Sparkles, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine } from './audio/AudioEngine';
 import { BackdropCanvas } from './components/BackdropCanvas';
 import { CadenceLogo } from './components/BrandIcons';
 import { EdgeLightCanvas } from './components/EdgeLightCanvas';
+import { EmptyStage } from './components/EmptyStage';
 import { EqPopover } from './components/EqPopover';
 import { InlineStageLyrics } from './components/InlineStageLyrics';
 import { LiveDockBadge } from './components/LiveDockBadge';
@@ -14,6 +15,7 @@ import { QuickGridPicker } from './components/QuickGridPicker';
 import { QueueSidebar } from './components/QueueSidebar';
 import { SearchModal } from './components/SearchModal';
 import { SettingsDrawer } from './components/SettingsDrawer';
+import { StandbyScreen } from './components/StandbyScreen';
 import { StickersLayer, createPhotoCutoutSticker } from './components/StickersLayer';
 import { VideoBackdrop, VideoSwitcherModal } from './components/VideoBackdrop';
 import { YouTubeStage, YouTubeStageHandle } from './components/YouTubeStage';
@@ -33,24 +35,50 @@ import {
   TileSkin,
   VisionSkin,
 } from './components/skins/SpatialAndCornerSkins';
-import { DEMO_TRACKS, makeLocalCover } from './data/demoLibrary';
 import {
   DEFAULT_SETTINGS,
   DesktopSticker,
   FxPreset,
+  IDLE_TRACK,
   LyricLine,
   PlayerSettings,
   SKIN_META,
+  SettingsFocusTarget,
   THEME_META,
   Track,
   UserPlaylist,
   VideoWallpaperItem,
   resolveColorChoice,
 } from './types';
+import {
+  AccountPlatform,
+  ConnectedAccount,
+  completeSpotifyPkceCallback,
+  loadConnectedAccounts,
+  mergeSyncedPlaylists,
+  normalizeAccountHandle,
+  saveConnectedAccounts,
+  startSpotifyPkceAuth,
+  syncAccountPlaylists,
+} from './utils/accountSync';
 import { extractAlbumColors } from './utils/colorExtract';
 import { getStrings } from './utils/i18n';
+import { makeLocalCover } from './utils/localCover';
 import { getActiveLyricIndex } from './utils/lrc';
-import { DEMO_VIDEO_QUERIES, searchMusicVideos } from './utils/videoSearch';
+import {
+  ListeningHistoryEntry,
+  fetchSmartNextTracks,
+  loadListeningHistory,
+  recordTrackPlay,
+  saveListeningHistory,
+} from './utils/smartShuffle';
+import {
+  VideoTimelineData,
+  interpolateVideoPalette,
+  loadYouTubeVideoTimeline,
+  sampleLiveVideoElement,
+} from './utils/videoColorSync';
+import { searchMusicVideos } from './utils/videoSearch';
 
 const SETTINGS_KEY = 'cadence.settings.v3';
 const LIKES_KEY = 'cadence.likes.v1';
@@ -58,7 +86,42 @@ const OFFSETS_KEY = 'cadence.lyricOffsets.v1';
 const SAVED_VIDEOS_KEY = 'cadence.savedVideos.v1';
 const STICKERS_KEY = 'cadence.stickers.v1';
 const PLAYLISTS_KEY = 'cadence.playlists.v1';
+const QUEUE_KEY = 'cadence.queue.v1';
 const ONBOARDED_KEY = 'cadence.onboarded.v1';
+
+const PREVIEW_LYRIC_LINES: LyricLine[] = [
+  { timeSec: 0, text: 'Soft light tracing across the quiet room' },
+  { timeSec: 4, text: 'Every detail shifts live as you shape it', adlib: '(live preview)' },
+  { timeSec: 8, text: 'Clean glass, calm motion, zero clutter' },
+];
+
+const LEGACY_DEMO_IDS = new Set([
+  'amber-avenue',
+  'neon-horizon',
+  'velvet-orbit',
+  'emerald-static',
+  'solar-drift',
+  'cobalt-echo',
+  'terracotta-haze',
+]);
+
+function loadSavedQueue(): Track[] {
+  try {
+    const raw = localStorage.getItem(QUEUE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Track[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (t) =>
+        t &&
+        typeof t.id === 'string' &&
+        !LEGACY_DEMO_IDS.has(t.id) &&
+        !(t.audioUrl && t.audioUrl.startsWith('blob:')),
+    );
+  } catch {
+    return [];
+  }
+}
 
 function loadSettings(): PlayerSettings {
   try {
@@ -109,7 +172,7 @@ export function App() {
     } catch {
       // ignore
     }
-    return Object.fromEntries(DEMO_TRACKS.map((t) => [t.id, Boolean(t.liked)]));
+    return {};
   });
   const [lyricOffsets, setLyricOffsets] = useState<Record<string, number>>(() => {
     try {
@@ -128,19 +191,31 @@ export function App() {
   const [playlists, setPlaylists] = useState<UserPlaylist[]>(() =>
     loadArray<UserPlaylist>(PLAYLISTS_KEY),
   );
-
-  const [tracks, setTracks] = useState<Track[]>(() =>
-    DEMO_TRACKS.map((t) => ({ ...t, liked: likes[t.id] ?? t.liked })),
+  const [connectedAccounts, setConnectedAccounts] = useState<ConnectedAccount[]>(() =>
+    loadConnectedAccounts(),
   );
-  const [activeId, setActiveId] = useState<string>(DEMO_TRACKS[0].id);
+  const [syncingAccounts, setSyncingAccounts] = useState(false);
+  const [listeningHistory, setListeningHistory] = useState<ListeningHistoryEntry[]>(() =>
+    loadListeningHistory(),
+  );
+  const [smartLoading, setSmartLoading] = useState(false);
+
+  const [initialQueue] = useState<Track[]>(() => loadSavedQueue());
+  const [tracks, setTracks] = useState<Track[]>(() =>
+    initialQueue.map((t) => ({ ...t, liked: likes[t.id] ?? t.liked })),
+  );
+  const [activeId, setActiveId] = useState<string>(() => initialQueue[0]?.id ?? '');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [eqOpen, setEqOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState<SettingsFocusTarget>(null);
+  const [standbyActive, setStandbyActive] = useState(false);
   const [videoSwitcherOpen, setVideoSwitcherOpen] = useState(false);
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
   const [playlistsOpen, setPlaylistsOpen] = useState(false);
+  const [playlistsTab, setPlaylistsTab] = useState<'playlists' | 'accounts'>('playlists');
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [gridPickerOpen, setGridPickerOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -166,6 +241,26 @@ export function App() {
   const objectUrlsRef = useRef<string[]>([]);
   const localVideoUrlRef = useRef<string | null>(null);
   const ytStageRef = useRef<YouTubeStageHandle | null>(null);
+  const liveVideoElRef = useRef<HTMLVideoElement | null>(null);
+  const liveVideoCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const liveVideoSampleRef = useRef<{ ts: number; palette: ReturnType<typeof sampleLiveVideoElement> }>({
+    ts: 0,
+    palette: null,
+  });
+  const ytVideoTimelineRef = useRef<{ videoId: string; data: VideoTimelineData | null }>({
+    videoId: '',
+    data: null,
+  });
+  const smartFetchInFlightRef = useRef(false);
+  const lastSmartSeedRef = useRef<string>('');
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  const resolveAbortRef = useRef<AbortController | null>(null);
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+  const lastRecordedTrackIdRef = useRef<string>('');
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -173,13 +268,22 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2600);
   }, []);
 
+  const hasTracks = tracks.length > 0;
+
   const activeIndex = useMemo(() => {
+    if (tracks.length === 0) return -1;
     const idx = tracks.findIndex((t) => t.id === activeId);
     return idx >= 0 ? idx : 0;
   }, [tracks, activeId]);
 
-  const activeTrack = tracks[activeIndex] ?? tracks[0];
+  const activeTrack: Track = activeIndex >= 0 ? tracks[activeIndex] : IDLE_TRACK;
   const isYouTubeTrack = Boolean(activeTrack.youtubeVideoId);
+  const nextTrack: Track | null = useMemo(() => {
+    if (tracks.length <= 1 || activeIndex < 0) return null;
+    if (activeIndex + 1 < tracks.length) return tracks[activeIndex + 1];
+    if (settings.repeatMode === 'all') return tracks[0];
+    return null;
+  }, [tracks, activeIndex, settings.repeatMode]);
   const ui = getStrings(settings.language);
 
   const accentHex = resolveColorChoice(settings.accentColorChoice, activeTrack);
@@ -248,6 +352,25 @@ export function App() {
   }, [playlists]);
 
   useEffect(() => {
+    try {
+      const persistable = tracks
+        .filter((t) => !(t.audioUrl && t.audioUrl.startsWith('blob:')))
+        .slice(0, 80);
+      localStorage.setItem(QUEUE_KEY, JSON.stringify(persistable));
+    } catch {
+      // ignore storage quota
+    }
+  }, [tracks]);
+
+  useEffect(() => {
+    saveListeningHistory(listeningHistory);
+  }, [listeningHistory]);
+
+  useEffect(() => {
+    saveConnectedAccounts(connectedAccounts);
+  }, [connectedAccounts]);
+
+  useEffect(() => {
     document.documentElement.setAttribute('data-theme', settings.theme);
     document.documentElement.style.setProperty('--track-accent', accentHex);
     document.documentElement.style.setProperty('--track-secondary', edgeSecondaryHex);
@@ -255,6 +378,8 @@ export function App() {
 
   useEffect(() => {
     return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      resolveAbortRef.current?.abort();
       objectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
       if (localVideoUrlRef.current) URL.revokeObjectURL(localVideoUrlRef.current);
     };
@@ -262,6 +387,11 @@ export function App() {
 
   // Auto-fetch real music video wallpaper for the active track
   useEffect(() => {
+    if (!hasTracks || activeTrack.id === IDLE_TRACK.id) {
+      setActiveVideo(null);
+      setMatchedVideos([]);
+      return;
+    }
     if (!settings.videoEnabled || !settings.videoAutoMatch || videoPinnedManual) return;
 
     // If the active track itself is a full YouTube track, its own synced live video IS the background!
@@ -282,7 +412,7 @@ export function App() {
     }
 
     const ctrl = new AbortController();
-    const query = DEMO_VIDEO_QUERIES[activeTrack.id] ?? `${activeTrack.artist} ${activeTrack.title}`;
+    const query = `${activeTrack.artist} ${activeTrack.title}`;
     setVideosLoading(true);
     void searchMusicVideos(query, ctrl.signal)
       .then((list) => {
@@ -298,7 +428,7 @@ export function App() {
       });
 
     return () => ctrl.abort();
-  }, [activeTrack.id, activeTrack.artist, activeTrack.title, activeTrack.youtubeVideoId, activeTrack.coverUrl, settings.videoEnabled, settings.videoAutoMatch, videoPinnedManual]);
+  }, [hasTracks, activeTrack.id, activeTrack.artist, activeTrack.title, activeTrack.youtubeVideoId, activeTrack.coverUrl, settings.videoEnabled, settings.videoAutoMatch, videoPinnedManual]);
 
   // Hydrate AudioEngine cleanly once on mount (instance stores fine FX before AudioContext exists)
   useEffect(() => {
@@ -317,15 +447,324 @@ export function App() {
       setIsPlaying(false);
       showToast(msg);
     });
-    audioEngine.loadTrack(activeTrack, settings.startAt15s ? 15 : 0, false);
+    if (hasTracks && !activeTrack.youtubeVideoId && (activeTrack.audioUrl || activeTrack.synth)) {
+      audioEngine.loadTrack(activeTrack, settings.startAt15s ? 15 : 0, false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Record active track into listening history once per track play (pause/resume does not double-count)
+  useEffect(() => {
+    if (!hasTracks || activeTrack.id === IDLE_TRACK.id) {
+      lastRecordedTrackIdRef.current = '';
+      return;
+    }
+    if (!isPlaying) return;
+    if (lastRecordedTrackIdRef.current === activeTrack.id) return;
+    lastRecordedTrackIdRef.current = activeTrack.id;
+    setListeningHistory((prev) => recordTrackPlay(prev, activeTrack));
+  }, [isPlaying, hasTracks, activeTrack]);
+
+  // Smart Shuffle: automatically link taste-matched next songs into the queue without user adding them
+  const enqueueSmartPicks = useCallback(
+    async (options?: { force?: boolean; autoPlayFirst?: boolean; replaceSmartTail?: boolean }) => {
+      if (smartFetchInFlightRef.current) return;
+      smartFetchInFlightRef.current = true;
+      setSmartLoading(true);
+      try {
+        const seedTrack = hasTracks && activeTrack.id !== IDLE_TRACK.id ? activeTrack : null;
+        const existingIds = tracks.map((t) => t.id);
+        const picks = await fetchSmartNextTracks({
+          currentTrack: seedTrack,
+          history: listeningHistory,
+          existingQueueIds: existingIds,
+          limit: 5,
+        });
+        if (picks.length === 0) {
+          if (options?.force) showToast('No smart picks found right now — try searching a song first');
+          return;
+        }
+        setTracks((prev) => {
+          const curIdx = prev.findIndex((t) => t.id === activeIdRef.current);
+          const base = options?.replaceSmartTail
+            ? prev.filter((t, idx) => idx <= curIdx || t.addedBy !== 'smart-shuffle')
+            : prev;
+          const seen = new Set(base.map((t) => t.id));
+          const fresh = picks.filter((p) => !seen.has(p.id));
+          return [...base, ...fresh];
+        });
+        if (options?.autoPlayFirst && picks[0]) {
+          const first = picks[0];
+          activeIdRef.current = first.id;
+          setActiveId(first.id);
+          setCurrentTime(0);
+          if (first.youtubeVideoId) {
+            audioEngine.pause();
+            setVideoPinnedManual(false);
+            setIsPlaying(true);
+          } else if (first.audioUrl) {
+            ytStageRef.current?.pause();
+            audioEngine.loadTrack(first, 0, true);
+            setIsPlaying(true);
+          }
+          showToast(`Smart Shuffle playing "${first.title}"`);
+        } else if (options?.force) {
+          showToast(`Linked ${picks.length} Smart Shuffle songs into queue`);
+        }
+      } catch {
+        lastSmartSeedRef.current = '';
+        if (options?.force) showToast('Smart Shuffle unavailable offline');
+      } finally {
+        smartFetchInFlightRef.current = false;
+        setSmartLoading(false);
+      }
+    },
+    [hasTracks, activeTrack, tracks, listeningHistory, showToast],
+  );
+
+  useEffect(() => {
+    if (!settings.smartShuffle || !hasTracks || activeTrack.id === IDLE_TRACK.id) return;
+    const remaining = activeIndex >= 0 ? tracks.length - 1 - activeIndex : 0;
+    const seedKey = `${activeTrack.id}:${tracks.length}`;
+    if (remaining < 3 && !smartFetchInFlightRef.current && lastSmartSeedRef.current !== seedKey) {
+      lastSmartSeedRef.current = seedKey;
+      void enqueueSmartPicks();
+    }
+  }, [settings.smartShuffle, hasTracks, activeTrack.id, activeIndex, tracks.length, enqueueSmartPicks]);
+
+  // Personal Account connection & auto-sync (Spotify OAuth PKCE + YouTube / Deezer / Spotify handle sync)
+  const handleSyncAccounts = useCallback(
+    async (accountId?: string, silent = false) => {
+      const targets = accountId
+        ? connectedAccounts.filter((a) => a.id === accountId)
+        : connectedAccounts;
+      if (targets.length === 0) return;
+
+      setSyncingAccounts(true);
+      let syncedPlaylistCount = 0;
+      const now = Date.now();
+      try {
+        for (const acct of targets) {
+          try {
+            const res = await syncAccountPlaylists(acct);
+            syncedPlaylistCount += res.playlists.length;
+            setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists));
+            setConnectedAccounts((prev) =>
+              prev.map((a) =>
+                a.id === acct.id
+                  ? {
+                      ...a,
+                      displayName: res.accountMeta.displayName || a.displayName,
+                      avatarUrl: res.accountMeta.avatarUrl || a.avatarUrl,
+                      lastSyncedAt: now,
+                    }
+                  : a,
+              ),
+            );
+          } catch (err) {
+            if (!silent) showToast((err as Error).message || `Could not sync ${acct.displayName}`);
+          }
+        }
+        if (!silent && syncedPlaylistCount > 0) {
+          showToast(`Synced ${syncedPlaylistCount} playlist${syncedPlaylistCount === 1 ? '' : 's'}`);
+        }
+      } finally {
+        setSyncingAccounts(false);
+      }
+    },
+    [connectedAccounts, showToast],
+  );
+
+  const handleConnectAccount = useCallback(
+    async (platform: AccountPlatform, rawHandle: string) => {
+      const handle = normalizeAccountHandle(platform, rawHandle);
+      if (!handle) {
+        throw new Error('Enter a valid handle, username, or profile link');
+      }
+      setSyncingAccounts(true);
+      try {
+        const res = await syncAccountPlaylists({ platform, handle });
+        const now = Date.now();
+        const acctId = `${platform}:${res.accountMeta.handle.toLowerCase()}`;
+        const nextAccount: ConnectedAccount = {
+          id: acctId,
+          platform,
+          handle: res.accountMeta.handle,
+          displayName: res.accountMeta.displayName || handle,
+          avatarUrl: res.accountMeta.avatarUrl,
+          connectedAt: now,
+          lastSyncedAt: now,
+          autoSync: true,
+        };
+        setConnectedAccounts((prev) => [nextAccount, ...prev.filter((a) => a.id !== acctId)]);
+        setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists));
+        showToast(
+          `Connected ${nextAccount.displayName} · ${res.playlists.length} playlist${res.playlists.length === 1 ? '' : 's'} synced`,
+        );
+      } finally {
+        setSyncingAccounts(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleDisconnectAccount = useCallback(
+    (accountId: string) => {
+      setConnectedAccounts((prev) => prev.filter((a) => a.id !== accountId));
+      showToast('Account disconnected');
+    },
+    [showToast],
+  );
+
+  const handleToggleAccountAutoSync = useCallback((accountId: string) => {
+    setConnectedAccounts((prev) =>
+      prev.map((a) => (a.id === accountId ? { ...a, autoSync: !a.autoSync } : a)),
+    );
+  }, []);
+
+  const handleStartSpotifyOAuth = useCallback(
+    (clientId: string) => {
+      void startSpotifyPkceAuth(clientId).catch((err) => {
+        showToast((err as Error).message || 'Could not start Spotify authorization');
+      });
+    },
+    [showToast],
+  );
+
+  // Handle Spotify OAuth PKCE callback & background auto-sync on app launch
+  useEffect(() => {
+    let cancelled = false;
+    void completeSpotifyPkceCallback()
+      .then(async (auth) => {
+        if (!auth || cancelled) return;
+        setSyncingAccounts(true);
+        try {
+          const res = await syncAccountPlaylists({
+            platform: 'spotify',
+            handle: 'me',
+            accessToken: auth.accessToken,
+          });
+          if (cancelled) return;
+          const now = Date.now();
+          const acctId = `spotify:${res.accountMeta.handle.toLowerCase()}`;
+          const nextAcct: ConnectedAccount = {
+            id: acctId,
+            platform: 'spotify',
+            handle: res.accountMeta.handle,
+            displayName: res.accountMeta.displayName,
+            avatarUrl: res.accountMeta.avatarUrl,
+            connectedAt: now,
+            lastSyncedAt: now,
+            autoSync: true,
+            accessToken: auth.accessToken,
+            tokenExpiresAt: auth.expiresAt,
+            clientId: auth.clientId,
+          };
+          setConnectedAccounts((prev) => [nextAcct, ...prev.filter((a) => a.id !== acctId)]);
+          setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists));
+          showToast(`Spotify connected · ${res.playlists.length} playlists synced`);
+        } catch (err) {
+          if (!cancelled) showToast((err as Error).message || 'Spotify sync failed');
+        } finally {
+          if (!cancelled) setSyncingAccounts(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          showToast((err as Error)?.message || 'Spotify authorization failed');
+        }
+      });
+
+    // Silent auto-sync for existing autoSync accounts stale > 10m
+    const stale = connectedAccounts.filter(
+      (a) => a.autoSync && (!a.lastSyncedAt || Date.now() - a.lastSyncedAt > 10 * 60_000),
+    );
+    if (stale.length > 0) {
+      void Promise.all(
+        stale.map(async (acct) => {
+          try {
+            const res = await syncAccountPlaylists(acct);
+            if (cancelled) return;
+            setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists));
+            setConnectedAccounts((prev) =>
+              prev.map((a) => (a.id === acct.id ? { ...a, lastSyncedAt: Date.now() } : a)),
+            );
+          } catch {
+            // silent background auto-sync
+          }
+        }),
+      );
+    }
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Standby screen idle timer (activates when paused/stopped for standbyTimeoutMin minutes)
+  useEffect(() => {
+    if (isPlaying && standbyActive) {
+      setStandbyActive(false);
+    }
+  }, [isPlaying, standbyActive]);
+
+  useEffect(() => {
+    const recordActivity = (e?: Event) => {
+      if (e && e.type === 'mousemove') {
+        const me = e as MouseEvent;
+        const prev = lastPointerPosRef.current;
+        if (prev) {
+          const dist = Math.hypot(me.clientX - prev.x, me.clientY - prev.y);
+          if (dist < 14) return;
+        }
+        lastPointerPosRef.current = { x: me.clientX, y: me.clientY };
+      }
+      lastActivityRef.current = Date.now();
+      setStandbyActive((was) => (was ? false : was));
+    };
+
+    window.addEventListener('mousemove', recordActivity, { passive: true });
+    window.addEventListener('mousedown', recordActivity, { passive: true });
+    window.addEventListener('keydown', recordActivity);
+    window.addEventListener('touchstart', recordActivity, { passive: true });
+    window.addEventListener('wheel', recordActivity, { passive: true });
+
+    const interval = window.setInterval(() => {
+      if (!settings.standbyEnabled || isPlaying) return;
+      if (settingsOpen || searchOpen || playlistsOpen || onboardingOpen || videoSwitcherOpen) return;
+      const idleMs = Date.now() - lastActivityRef.current;
+      const thresholdMs = Math.max(1, settings.standbyTimeoutMin) * 60_000;
+      if (idleMs >= thresholdMs) {
+        setStandbyActive(true);
+      }
+    }, 5000);
+
+    return () => {
+      window.removeEventListener('mousemove', recordActivity);
+      window.removeEventListener('mousedown', recordActivity);
+      window.removeEventListener('keydown', recordActivity);
+      window.removeEventListener('touchstart', recordActivity);
+      window.removeEventListener('wheel', recordActivity);
+      window.clearInterval(interval);
+    };
+  }, [
+    settings.standbyEnabled,
+    settings.standbyTimeoutMin,
+    isPlaying,
+    settingsOpen,
+    searchOpen,
+    playlistsOpen,
+    onboardingOpen,
+    videoSwitcherOpen,
+  ]);
 
   useEffect(() => {
     audioEngine.setVolume(settings.volume, settings.muted);
   }, [settings.volume, settings.muted]);
 
   useEffect(() => {
+    if (!isPlaying) return;
     const id = window.setInterval(() => {
       if (activeTrack.youtubeVideoId && ytStageRef.current) {
         setCurrentTime(ytStageRef.current.getCurrentTime());
@@ -334,36 +773,43 @@ export function App() {
       }
     }, 150);
     return () => window.clearInterval(id);
-  }, [activeTrack.youtubeVideoId]);
+  }, [isPlaying, activeTrack.youtubeVideoId]);
 
-  const selectAndPlay = useCallback(
-    (id: string, autoPlay = true) => {
-      const nextTrack = tracks.find((t) => t.id === id);
-      if (!nextTrack) return;
-      setActiveId(id);
-      const startSec = settings.startAt15s && nextTrack.durationSec > 45 ? 15 : 0;
-      setCurrentTime(startSec);
-      if (nextTrack.youtubeVideoId) {
-        audioEngine.pause();
-        setVideoPinnedManual(false);
-        setIsPlaying(autoPlay);
-      } else if (!nextTrack.audioUrl && !nextTrack.synth) {
-        // Imported playlist track (e.g. Spotify/M3U) without a resolved video yet -> auto-resolve on demand!
-        audioEngine.pause();
-        setIsPlaying(false);
-        showToast(`Finding full video for "${nextTrack.title}"…`);
-        void fetch(`/api/resolve-track?q=${encodeURIComponent(`${nextTrack.artist} ${nextTrack.title}`)}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: { track?: { youtubeVideoId?: string; coverUrl?: string; durationSec?: number } } | null) => {
+  const resolveAndPlayTrack = useCallback(
+    (track: Track, options?: { autoPlay?: boolean; toastText?: string }) => {
+      const autoPlay = options?.autoPlay ?? true;
+      resolveAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      resolveAbortRef.current = ctrl;
+
+      audioEngine.pause();
+      ytStageRef.current?.pause();
+      setIsPlaying(false);
+      showToast(options?.toastText ?? `Finding full video for "${track.title}"…`);
+
+      void fetch(
+        `/api/resolve-track?q=${encodeURIComponent(`${track.artist} ${track.title}`)}`,
+        { signal: ctrl.signal },
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then(
+          (
+            data: {
+              track?: { youtubeVideoId?: string; coverUrl?: string; durationSec?: number };
+            } | null,
+          ) => {
+            if (ctrl.signal.aborted) return;
             const ytId = data?.track?.youtubeVideoId;
             if (!ytId) {
-              showToast(`Could not resolve playable stream for "${nextTrack.title}"`);
+              if (activeIdRef.current === track.id) {
+                showToast(`Could not resolve playable stream for "${track.title}"`);
+              }
               return;
             }
-            const resolvedCover = nextTrack.coverUrl || data?.track?.coverUrl || '';
+            const resolvedCover = track.coverUrl || data?.track?.coverUrl || '';
             setTracks((prev) =>
               prev.map((t) =>
-                t.id === nextTrack.id
+                t.id === track.id
                   ? {
                       ...t,
                       youtubeVideoId: ytId,
@@ -374,26 +820,61 @@ export function App() {
               ),
             );
             if (resolvedCover) {
-              void extractAlbumColors(resolvedCover, `${nextTrack.artist}-${nextTrack.title}`).then((c) => {
+              void extractAlbumColors(resolvedCover, `${track.artist}-${track.title}`).then((c) => {
                 setTracks((prev) =>
                   prev.map((t) =>
-                    t.id === nextTrack.id
-                      ? { ...t, accentHex: c.accentHex, secondaryHex: c.secondaryHex, backdropGradient: c.backdropGradient }
+                    t.id === track.id
+                      ? {
+                          ...t,
+                          accentHex: c.accentHex,
+                          secondaryHex: c.secondaryHex,
+                          backdropGradient: c.backdropGradient,
+                        }
                       : t,
                   ),
                 );
               });
             }
-            setVideoPinnedManual(false);
-            setIsPlaying(true);
-          })
-          .catch(() => showToast(`Offline — could not resolve "${nextTrack.title}"`));
+            if (activeIdRef.current === track.id) {
+              setVideoPinnedManual(false);
+              setIsPlaying(autoPlay);
+            }
+          },
+        )
+        .catch((err) => {
+          if (ctrl.signal.aborted || (err as DOMException)?.name === 'AbortError') return;
+          if (activeIdRef.current === track.id) {
+            showToast(`Offline — could not resolve "${track.title}"`);
+          }
+        });
+    },
+    [showToast],
+  );
+
+  const selectAndPlay = useCallback(
+    (id: string, autoPlay = true, trackList?: Track[]) => {
+      const sourceTracks = trackList ?? tracks;
+      const nextTrack = sourceTracks.find((t) => t.id === id);
+      if (!nextTrack) return;
+      resolveAbortRef.current?.abort();
+      activeIdRef.current = id;
+      setActiveId(id);
+      const startSec = settings.startAt15s && nextTrack.durationSec > 45 ? 15 : 0;
+      setCurrentTime(startSec);
+      if (nextTrack.youtubeVideoId) {
+        audioEngine.pause();
+        setVideoPinnedManual(false);
+        setIsPlaying(autoPlay);
+      } else if (!nextTrack.audioUrl && !nextTrack.synth) {
+        // Imported playlist track (e.g. Spotify/M3U) without a resolved video yet -> auto-resolve on demand
+        resolveAndPlayTrack(nextTrack, { autoPlay });
       } else {
+        ytStageRef.current?.pause();
         audioEngine.loadTrack(nextTrack, startSec, autoPlay);
         setIsPlaying(autoPlay);
       }
     },
-    [tracks, settings.startAt15s, showToast],
+    [tracks, settings.startAt15s, resolveAndPlayTrack],
   );
 
   const pickNextIndex = useCallback((): number => {
@@ -417,7 +898,7 @@ export function App() {
   const handlePrev = useCallback(() => {
     if (tracks.length === 0) return;
     const elapsed = isYouTubeTrack
-      ? ytStageRef.current?.getCurrentTime() ?? currentTime
+      ? ytStageRef.current?.getCurrentTime() ?? currentTimeRef.current
       : audioEngine.getCurrentTime();
     if (elapsed > 4) {
       if (isYouTubeTrack) {
@@ -430,7 +911,7 @@ export function App() {
     }
     const prevIdx = (activeIndex - 1 + tracks.length) % tracks.length;
     selectAndPlay(tracks[prevIdx].id, true);
-  }, [tracks, activeIndex, selectAndPlay, isYouTubeTrack, currentTime]);
+  }, [tracks, activeIndex, selectAndPlay, isYouTubeTrack]);
 
   const handleTrackEnded = useCallback(() => {
     if (settings.repeatMode === 'one') {
@@ -447,13 +928,19 @@ export function App() {
       return;
     }
     if (settings.repeatMode === 'off' && !settings.shuffle && activeIndex === tracks.length - 1) {
+      if (settings.smartShuffle) {
+        void enqueueSmartPicks({ autoPlayFirst: true });
+        return;
+      }
       audioEngine.pause();
       ytStageRef.current?.pause();
       setIsPlaying(false);
       return;
     }
-    selectAndPlay(tracks[pickNextIndex()].id, true);
-  }, [settings.repeatMode, settings.shuffle, activeIndex, tracks, pickNextIndex, selectAndPlay, isYouTubeTrack]);
+    if (tracks.length > 0) {
+      selectAndPlay(tracks[pickNextIndex()].id, true);
+    }
+  }, [settings.repeatMode, settings.shuffle, settings.smartShuffle, activeIndex, tracks, pickNextIndex, selectAndPlay, isYouTubeTrack, enqueueSmartPicks]);
 
   // Auto-end handler for AudioEngine
   useEffect(() => {
@@ -461,6 +948,14 @@ export function App() {
   }, [handleTrackEnded]);
 
   const handleTogglePlay = useCallback(() => {
+    if (!hasTracks) {
+      if (listeningHistory.length > 0 && settings.smartShuffle) {
+        void enqueueSmartPicks({ force: true, autoPlayFirst: true });
+      } else {
+        setSearchOpen(true);
+      }
+      return;
+    }
     if (isYouTubeTrack) {
       if (isPlaying) {
         ytStageRef.current?.pause();
@@ -480,7 +975,7 @@ export function App() {
         if (!ok) setIsPlaying(false);
       });
     }
-  }, [isPlaying, isYouTubeTrack]);
+  }, [hasTracks, listeningHistory.length, settings.smartShuffle, enqueueSmartPicks, isPlaying, isYouTubeTrack]);
 
   const handleSeek = useCallback(
     (sec: number) => {
@@ -609,13 +1104,18 @@ export function App() {
       });
 
       if (mode === 'now') {
+        resolveAbortRef.current?.abort();
+        activeIdRef.current = track.id;
         setActiveId(track.id);
         setCurrentTime(0);
         if (track.youtubeVideoId) {
           audioEngine.pause();
           setVideoPinnedManual(false);
           setIsPlaying(true);
+        } else if (!track.audioUrl && !track.synth) {
+          resolveAndPlayTrack(track, { autoPlay: true });
         } else {
+          ytStageRef.current?.pause();
           audioEngine.loadTrack(track, 0, true);
           setIsPlaying(true);
         }
@@ -625,7 +1125,7 @@ export function App() {
         showToast(`Added to queue: ${track.title}`);
       }
     },
-    [activeId, showToast],
+    [activeId, showToast, resolveAndPlayTrack],
   );
 
   const handleImportYouTubeUrl = useCallback(
@@ -890,21 +1390,33 @@ export function App() {
       album: activeTrack.album,
     });
     navigator.mediaSession.setActionHandler('play', () => {
-      void audioEngine.play().then((ok) => setIsPlaying(ok));
+      if (isYouTubeTrack) {
+        ytStageRef.current?.play();
+        setIsPlaying(true);
+      } else {
+        void audioEngine.play().then((ok) => setIsPlaying(ok));
+      }
     });
     navigator.mediaSession.setActionHandler('pause', () => {
-      audioEngine.pause();
+      if (isYouTubeTrack) {
+        ytStageRef.current?.pause();
+      } else {
+        audioEngine.pause();
+      }
       setIsPlaying(false);
     });
     navigator.mediaSession.setActionHandler('previoustrack', handlePrev);
     navigator.mediaSession.setActionHandler('nexttrack', handleNext);
-  }, [activeTrack, handlePrev, handleNext]);
+  }, [activeTrack, isYouTubeTrack, handlePrev, handleNext]);
 
   const handlePlayPlaylist = useCallback(
     (playlist: UserPlaylist, startTrackId?: string) => {
       if (playlist.tracks.length === 0) return;
-      setTracks(playlist.tracks);
-      const target = playlist.tracks.find((t) => t.id === startTrackId) ?? playlist.tracks[0];
+      const linkedTracks: Track[] = playlist.tracks.map((t) => ({ ...t, addedBy: 'playlist' }));
+      setTracks(linkedTracks);
+      const target = linkedTracks.find((t) => t.id === startTrackId) ?? linkedTracks[0];
+      resolveAbortRef.current?.abort();
+      activeIdRef.current = target.id;
       setActiveId(target.id);
       setCurrentTime(0);
       if (target.youtubeVideoId) {
@@ -912,29 +1424,14 @@ export function App() {
         setVideoPinnedManual(false);
         setIsPlaying(true);
       } else if (target.audioUrl || target.synth) {
+        ytStageRef.current?.pause();
         audioEngine.loadTrack(target, 0, true);
         setIsPlaying(true);
       } else {
-        // Resolve on demand
-        audioEngine.pause();
-        setIsPlaying(false);
-        showToast(`Loading "${target.title}" from ${playlist.name}…`);
-        void fetch(`/api/resolve-track?q=${encodeURIComponent(`${target.artist} ${target.title}`)}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: { track?: { youtubeVideoId?: string; coverUrl?: string; durationSec?: number } } | null) => {
-            const ytId = data?.track?.youtubeVideoId;
-            if (!ytId) return;
-            const resolvedCover = target.coverUrl || data?.track?.coverUrl || '';
-            setTracks((prev) =>
-              prev.map((t) =>
-                t.id === target.id
-                  ? { ...t, youtubeVideoId: ytId, coverUrl: resolvedCover, durationSec: data?.track?.durationSec || t.durationSec }
-                  : t,
-              ),
-            );
-            setVideoPinnedManual(false);
-            setIsPlaying(true);
-          });
+        resolveAndPlayTrack(target, {
+          autoPlay: true,
+          toastText: `Loading "${target.title}" from ${playlist.name}…`,
+        });
       }
       if (target.coverUrl) {
         void extractAlbumColors(target.coverUrl, `${target.artist}-${target.title}`).then((c) => {
@@ -947,16 +1444,17 @@ export function App() {
           );
         });
       }
-      showToast(`Playing "${playlist.name}" (${playlist.tracks.length} tracks)`);
+      if (target.youtubeVideoId || target.audioUrl || target.synth) {
+        showToast(`Playing "${playlist.name}" (${playlist.tracks.length} tracks)`);
+      }
     },
-    [showToast],
+    [showToast, resolveAndPlayTrack],
   );
 
-  // Fixed keyboard shortcuts: Escape always works inside inputs, Space respects focused buttons, modifiers ignored
+  // Keyboard shortcuts: Standby consumes waking key, Escape closes single topmost layer, Space works with Settings open
   useEffect(() => {
-    const anyModalOpen =
+    const blockingModalOpen =
       searchOpen ||
-      settingsOpen ||
       videoSwitcherOpen ||
       queueDrawerOpen ||
       eqOpen ||
@@ -966,37 +1464,63 @@ export function App() {
       onboardingOpen;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (standbyActive) {
+        e.preventDefault();
+        lastActivityRef.current = Date.now();
+        setStandbyActive(false);
+        return;
+      }
+
       if (e.key === 'Escape') {
-        setSearchOpen(false);
-        setSettingsOpen(false);
-        setEqOpen(false);
-        setVideoSwitcherOpen(false);
-        setQueueDrawerOpen(false);
-        setPlaylistsOpen(false);
-        setSourceMenuOpen(false);
-        setGridPickerOpen(false);
-        setShortcutsOpen(false);
-        if (onboardingOpen) {
+        if (sourceMenuOpen) {
+          setSourceMenuOpen(false);
+        } else if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (searchOpen) {
+          setSearchOpen(false);
+        } else if (videoSwitcherOpen) {
+          setVideoSwitcherOpen(false);
+        } else if (playlistsOpen) {
+          setPlaylistsOpen(false);
+        } else if (queueDrawerOpen) {
+          setQueueDrawerOpen(false);
+        } else if (gridPickerOpen) {
+          setGridPickerOpen(false);
+        } else if (eqOpen) {
+          setEqOpen(false);
+        } else if (onboardingOpen) {
           try {
             localStorage.setItem(ONBOARDED_KEY, '1');
           } catch {
             // ignore
           }
           setOnboardingOpen(false);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+          setSettingsFocus(null);
+        } else if (lyricsFullscreen) {
+          setLyricsFullscreen(false);
+        } else if (settings.lyricsEnabled) {
+          updateSettings({ lyricsEnabled: false });
+        } else if (settings.clearDesk) {
+          updateSettings({ clearDesk: false });
         }
-        setLyricsFullscreen(false);
-        if (settings.lyricsEnabled) updateSettings({ lyricsEnabled: false });
-        if (settings.clearDesk) updateSettings({ clearDesk: false });
         return;
       }
 
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
-      if (anyModalOpen) return;
+      if (blockingModalOpen) return;
 
       if (e.key === ' ') {
         if (target && (target.tagName === 'BUTTON' || target.getAttribute('role') === 'button')) {
@@ -1004,7 +1528,13 @@ export function App() {
         }
         e.preventDefault();
         handleTogglePlay();
-      } else if (e.key === 'ArrowRight') {
+        return;
+      }
+
+      if (settingsOpen) return;
+
+      const lower = e.key.toLowerCase();
+      if (e.key === 'ArrowRight') {
         handleNext();
       } else if (e.key === 'ArrowLeft') {
         handlePrev();
@@ -1012,23 +1542,30 @@ export function App() {
         handleSelectSkinIndex(currentSkinIndex + 1);
       } else if (e.key === '[') {
         handleSelectSkinIndex(currentSkinIndex - 1);
-      } else if (e.key.toLowerCase() === 't') {
+      } else if (lower === 't') {
+        e.preventDefault();
         handleCycleTheme();
-      } else if (e.key.toLowerCase() === 'v') {
+      } else if (lower === 'v') {
+        e.preventDefault();
         setVideoSwitcherOpen((v) => !v);
-      } else if (e.key.toLowerCase() === 'p') {
+      } else if (lower === 'p') {
+        e.preventDefault();
         setPlaylistsOpen((v) => !v);
-      } else if (e.key.toLowerCase() === 'g') {
+      } else if (lower === 'g') {
+        e.preventDefault();
         setGridPickerOpen((v) => !v);
       } else if (e.key === '?') {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
-      } else if (e.key.toLowerCase() === 'l') {
+      } else if (lower === 'l') {
+        e.preventDefault();
         setLyricsFullscreen(false);
         updateSettings({ lyricsEnabled: !settings.lyricsEnabled });
-      } else if (e.key.toLowerCase() === 'd') {
+      } else if (lower === 'd') {
+        e.preventDefault();
         updateSettings({ clearDesk: !settings.clearDesk });
-      } else if (e.key.toLowerCase() === 'm') {
+      } else if (lower === 'm') {
+        e.preventDefault();
         updateSettings({ muted: !settings.muted });
       } else if (e.key === '/') {
         e.preventDefault();
@@ -1038,6 +1575,8 @@ export function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    standbyActive,
+    sourceMenuOpen,
     searchOpen,
     settingsOpen,
     videoSwitcherOpen,
@@ -1047,6 +1586,7 @@ export function App() {
     gridPickerOpen,
     shortcutsOpen,
     onboardingOpen,
+    lyricsFullscreen,
     handleTogglePlay,
     handleNext,
     handlePrev,
@@ -1095,7 +1635,137 @@ export function App() {
   const ytVideoVisible =
     settings.videoEnabled && (!settings.videoPauseOnAudioPause || isPlaying);
 
-  const inlineLyricsActive = settings.lyricsEnabled && !lyricsFullscreen && !settings.clearDesk;
+  // Load YouTube storyboard color timeline whenever a music video is active & video-light sync is on
+  useEffect(() => {
+    if (!settings.edgeSyncToVideo || !settings.videoEnabled || !activeYouTubeId) {
+      ytVideoTimelineRef.current = { videoId: '', data: null };
+      return;
+    }
+    let cancelled = false;
+    ytVideoTimelineRef.current = { videoId: activeYouTubeId, data: null };
+    void loadYouTubeVideoTimeline(activeYouTubeId).then((data) => {
+      if (!cancelled) {
+        ytVideoTimelineRef.current = { videoId: activeYouTubeId, data };
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.edgeSyncToVideo, settings.videoEnabled, activeYouTubeId]);
+
+  const handleVideoElement = useCallback((el: HTMLVideoElement | null) => {
+    liveVideoElRef.current = el;
+    liveVideoSampleRef.current = { ts: 0, palette: null };
+  }, []);
+
+  const getVideoPalette = useCallback(() => {
+    if (!settings.edgeSyncToVideo || !settings.videoEnabled) return null;
+
+    // 1. Direct HTML5 <video> element (local MP4/WebM): sample real live video pixels at ~10 FPS
+    const videoEl = liveVideoElRef.current;
+    if (videoEl && !activeYouTubeId && !videoEl.paused) {
+      const now = performance.now();
+      if (now - liveVideoSampleRef.current.ts > 95) {
+        if (!liveVideoCanvasRef.current && typeof document !== 'undefined') {
+          liveVideoCanvasRef.current = document.createElement('canvas');
+        }
+        liveVideoSampleRef.current = {
+          ts: now,
+          palette: sampleLiveVideoElement(videoEl, liveVideoCanvasRef.current),
+        };
+      }
+      if (liveVideoSampleRef.current.palette) return liveVideoSampleRef.current.palette;
+    }
+
+    // 2. YouTube music video: interpolate pre-sampled storyboard frames at exact live playback second
+    if (activeYouTubeId && ytVideoTimelineRef.current.videoId === activeYouTubeId && ytVideoTimelineRef.current.data) {
+      const tSec = ytStageRef.current?.getCurrentTime() ?? currentTimeRef.current;
+      return interpolateVideoPalette(
+        ytVideoTimelineRef.current.data,
+        tSec,
+        activeTrack.durationSec || 180,
+      );
+    }
+
+    return null;
+  }, [settings.edgeSyncToVideo, settings.videoEnabled, activeYouTubeId, activeTrack.durationSec]);
+
+  const handleRemoveTrackFromQueue = useCallback(
+    (id: string) => {
+      const removed = tracks.find((t) => t.id === id);
+      const next = tracks.filter((t) => t.id !== id);
+      setTracks(next);
+
+      if (removed?.audioUrl && removed.audioUrl.startsWith('blob:')) {
+        const stillUsed = next.some((t) => t.audioUrl === removed.audioUrl);
+        if (!stillUsed) {
+          URL.revokeObjectURL(removed.audioUrl);
+          objectUrlsRef.current = objectUrlsRef.current.filter((u) => u !== removed.audioUrl);
+        }
+      }
+
+      if (id === activeId) {
+        if (next.length > 0) {
+          selectAndPlay(next[0].id, isPlaying, next);
+        } else {
+          resolveAbortRef.current?.abort();
+          audioEngine.pause();
+          ytStageRef.current?.pause();
+          activeIdRef.current = '';
+          setActiveId('');
+          setIsPlaying(false);
+          setCurrentTime(0);
+        }
+      }
+    },
+    [tracks, activeId, isPlaying, selectAndPlay],
+  );
+
+  const handleToggleSmartShuffle = useCallback(() => {
+    const next = !settings.smartShuffle;
+    updateSettings({ smartShuffle: next });
+    showToast(next ? 'Smart Shuffle on — auto-queuing similar songs' : 'Smart Shuffle off');
+    if (next) {
+      lastSmartSeedRef.current = '';
+      const remaining = activeIndex >= 0 ? tracks.length - 1 - activeIndex : 0;
+      if (hasTracks && remaining < 3) {
+        void enqueueSmartPicks();
+      }
+    }
+  }, [settings.smartShuffle, updateSettings, showToast, activeIndex, tracks.length, hasTracks, enqueueSmartPicks]);
+
+  const recentTracksFromHistory: Track[] = useMemo(() => {
+    return listeningHistory.slice(0, 6).map((h) => ({
+      id: h.trackId,
+      title: h.title,
+      artist: h.artist,
+      album: h.album,
+      year: new Date(h.playedAt).getFullYear(),
+      durationSec: h.durationSec || 180,
+      coverUrl: h.coverUrl,
+      accentHex: '#38bdf8',
+      secondaryHex: '#f59e0b',
+      backdropGradient: ['#0c1220', '#0a0d16', '#06070b'],
+      source: h.youtubeVideoId ? 'youtube' : 'library',
+      youtubeVideoId: h.youtubeVideoId,
+      lyrics: [],
+      liked: h.liked,
+    }));
+  }, [listeningHistory]);
+
+  const inlineLyricsActive =
+    (settings.lyricsEnabled && !lyricsFullscreen && !settings.clearDesk && hasTracks) ||
+    (settingsOpen && settingsFocus === 'lyrics');
+
+  const previewLyricTrack: Track = useMemo(() => {
+    if (activeTrack.lyrics.length > 0) return activeTrack;
+    return {
+      ...activeTrack,
+      title: activeTrack.id === IDLE_TRACK.id ? 'Lyric style preview' : activeTrack.title,
+      artist: activeTrack.id === IDLE_TRACK.id ? 'Cadence Studio' : activeTrack.artist,
+      lyrics: PREVIEW_LYRIC_LINES,
+    };
+  }, [activeTrack]);
 
   const skinProps: SkinProps = {
     tracks,
@@ -1108,7 +1778,13 @@ export function App() {
     clockColorHex,
     activeLyricText,
     inlineLyricsActive,
+    settingsOpen,
     sourceMenuOpen,
+    smartShuffle: settings.smartShuffle,
+    smartLoading,
+    onToggleSmartShuffle: handleToggleSmartShuffle,
+    onRefreshSmartQueue: () => void enqueueSmartPicks({ force: true, replaceSmartTail: true }),
+    onRemoveTrack: handleRemoveTrackFromQueue,
     onToggleSourceMenu: () => setSourceMenuOpen((v) => !v),
     onSelectSource: (src) => {
       updateSettings({ activeSource: src });
@@ -1229,6 +1905,7 @@ export function App() {
           pauseOnAudioPause={settings.videoPauseOnAudioPause}
           dim={settings.videoDim}
           blurPx={settings.videoBlur}
+          onVideoElement={handleVideoElement}
         />
       )}
 
@@ -1247,11 +1924,14 @@ export function App() {
         primaryHex={edgePrimaryHex}
         secondaryHex={edgeSecondaryHex}
         isPlaying={isPlaying}
+        previewActive={settingsOpen && settingsFocus === 'glow'}
+        standbyCalm={standbyActive || (settingsOpen && settingsFocus === 'standby')}
         optimized={settings.optimizedMode}
         getMetrics={getMetrics}
+        getVideoPalette={getVideoPalette}
       />
 
-      {!settings.clearDesk && (
+      {!settings.clearDesk && !standbyActive && (
         <StickersLayer
           enabled={settings.stickersEnabled}
           stickers={stickers}
@@ -1262,7 +1942,7 @@ export function App() {
         />
       )}
 
-      {!settings.clearDesk && (
+      {!settings.clearDesk && !standbyActive && (
         <LiveDockBadge
           enabled={settings.dockBadgeEnabled}
           track={activeTrack}
@@ -1272,19 +1952,23 @@ export function App() {
         />
       )}
 
-      {/* Clean non-colliding top bar: Left = Brand/Skin, Right = Theme/Video/Queue/Search */}
-      {!settings.clearDesk && (
-        <header className="fixed top-3 inset-x-4 sm:inset-x-5 z-20 flex items-center justify-between gap-2 pointer-events-none">
+      {/* Clean non-colliding top bar: shifts smoothly beside Settings Inspector Dock */}
+      {!settings.clearDesk && !standbyActive && (
+        <header
+          className={`fixed top-3 left-4 sm:left-5 z-20 flex items-center justify-between gap-2 pointer-events-none transition-all duration-500 ease-out ${
+            settingsOpen ? 'right-4 md:right-[416px]' : 'right-4 sm:right-5'
+          }`}
+        >
           <div className="pointer-events-auto glass-pill rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 text-xs">
             <CadenceLogo className="h-4 w-4 shrink-0 text-white" accentHex={accentHex} />
-            <span className="hidden sm:inline font-bold tracking-tight text-white">Cadence</span>
-            <span className="hidden sm:inline text-white/30">·</span>
+            <span className="hidden sm:inline font-semibold tracking-tight text-white">Cadence</span>
+            <span className="hidden sm:inline text-white/25">·</span>
             <button
               type="button"
               onClick={() => handleSelectSkinIndex(currentSkinIndex - 1)}
               aria-label="Previous player skin"
               title="Previous layout ([)"
-              className="text-white/70 hover:text-white"
+              className="text-white/70 hover:text-white transition-colors"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
@@ -1296,117 +1980,231 @@ export function App() {
               onClick={() => handleSelectSkinIndex(currentSkinIndex + 1)}
               aria-label="Next player skin"
               title="Next layout (])"
-              className="text-white/70 hover:text-white"
+              className="text-white/70 hover:text-white transition-colors"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-1.5">
+          <div className="pointer-events-auto flex items-center gap-1.5 min-w-0 shrink">
             <button
               type="button"
               onClick={handleCycleTheme}
-              title={`Theme: ${currentThemeMeta.name} (press T to cycle)`}
+              title={`Theme: ${currentThemeMeta.name} (T)`}
               aria-label={`Current theme: ${currentThemeMeta.name}. Click to cycle theme`}
-              className="glass-pill rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition"
+              className="glass-pill rounded-full px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors shrink-0"
             >
               <Palette className="h-3.5 w-3.5 shrink-0" style={{ color: accentHex }} />
-              <span className="hidden md:inline">{currentThemeMeta.name}</span>
+              {!settingsOpen && <span className="hidden lg:inline">{currentThemeMeta.name}</span>}
             </button>
 
             <button
               type="button"
               onClick={() => setVideoSwitcherOpen(true)}
-              title={`Live video wallpaper: ${settings.videoEnabled ? 'ON' : 'OFF'} (V)`}
+              title={`Live video wallpaper: ${settings.videoEnabled ? 'On' : 'Off'} (V)`}
               aria-label="Open live video wallpaper switcher"
-              className="glass-pill rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition"
+              className="glass-pill rounded-full px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors shrink-0"
             >
               <span
                 className="h-1.5 w-1.5 rounded-full shrink-0"
                 style={{ backgroundColor: settings.videoEnabled ? '#34d399' : 'rgba(255,255,255,0.28)' }}
               />
               <Film className="h-3.5 w-3.5 shrink-0" style={{ color: settings.videoEnabled ? accentHex : undefined }} />
-              <span className="hidden sm:inline">{ui.videoWallpaper}</span>
+              {!settingsOpen && <span className="hidden sm:inline">{ui.videoWallpaper}</span>}
             </button>
 
             <button
               type="button"
-              onClick={() => setPlaylistsOpen(true)}
-              title="Your Playlists & Account Import (P)"
-              aria-label="Open playlists and account importer"
-              className="glass-pill rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition"
+              onClick={() => {
+                setPlaylistsTab('playlists');
+                setPlaylistsOpen(true);
+              }}
+              title="Playlists & Connected Accounts (P)"
+              aria-label="Open playlists and connected accounts"
+              className="glass-pill rounded-full px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors shrink-0"
             >
               <Library className="h-3.5 w-3.5 shrink-0" style={{ color: accentHex }} />
-              <span className="hidden md:inline">Playlists</span>
+              {!settingsOpen && <span className="hidden md:inline">Playlists</span>}
+              {connectedAccounts.length > 0 && (
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="Account connected" />
+              )}
             </button>
 
+            {/* Always-visible clickable Queue & Up Next button */}
             <button
               type="button"
               onClick={() => setQueueDrawerOpen(true)}
-              title="Open Continue Playing queue"
-              aria-label="Open queue drawer"
-              className="glass-pill rounded-full px-2.5 py-1.5 flex xl:hidden items-center gap-1.5 text-xs text-white/85 hover:text-white transition"
+              title={
+                nextTrack
+                  ? `Up next: ${nextTrack.title} — ${nextTrack.artist} (click to view full queue)`
+                  : 'Open queue list'
+              }
+              aria-label="Open full queue list"
+              className="glass-pill rounded-full px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors min-w-0 max-w-[180px]"
             >
-              <ListMusic className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">{ui.queue}</span>
+              <ListMusic className="h-3.5 w-3.5 shrink-0" style={settings.smartShuffle ? { color: accentHex } : undefined} />
+              {settingsOpen ? (
+                tracks.length > 0 && <span className="font-mono-num text-[11px]">{tracks.length}</span>
+              ) : nextTrack ? (
+                <span className="hidden sm:inline truncate">
+                  Next: <span className="text-white font-medium">{nextTrack.title}</span>
+                </span>
+              ) : (
+                <span className="hidden sm:inline">
+                  {ui.queue}
+                  {tracks.length > 0 ? ` (${tracks.length})` : ''}
+                </span>
+              )}
+              {!settingsOpen && nextTrack?.addedBy === 'smart-shuffle' && (
+                <Sparkles className="h-3 w-3 shrink-0 opacity-80" style={{ color: accentHex }} />
+              )}
             </button>
 
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              title="Search across all streaming platforms (/)"
-              aria-label="Search streaming platforms"
-              className="glass-pill rounded-full px-2.5 sm:px-3 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition"
+              title="Search music (/)"
+              aria-label="Search music"
+              className="glass-pill rounded-full px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors shrink-0"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">{ui.searchShort}</span>
+              {!settingsOpen && <span className="hidden sm:inline">{ui.searchShort}</span>}
             </button>
 
             <button
               type="button"
-              onClick={() => setShortcutsOpen(true)}
-              title="Keyboard shortcuts & About Cadence (?)"
-              aria-label="Open keyboard shortcuts and about"
-              className="glass-pill rounded-full h-7 w-7 hidden sm:flex items-center justify-center text-white/75 hover:text-white transition"
+              onClick={() => setSettingsOpen((v) => !v)}
+              title="Settings"
+              aria-label="Open settings"
+              aria-expanded={settingsOpen}
+              style={settingsOpen ? { borderColor: `${accentHex}88`, color: accentHex } : undefined}
+              className="glass-pill rounded-full h-7 w-7 flex items-center justify-center text-white/80 hover:text-white transition-colors shrink-0"
             >
-              <HelpCircle className="h-3.5 w-3.5" />
+              <SettingsIcon className="h-3.5 w-3.5" />
             </button>
+
+            {!settingsOpen && (
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                title="Keyboard shortcuts (?)"
+                aria-label="Open keyboard shortcuts and about"
+                className="glass-pill rounded-full h-7 w-7 hidden sm:flex items-center justify-center text-white/75 hover:text-white transition-colors shrink-0"
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         </header>
       )}
 
-      {settings.clearDesk ? (
+      {/* Main Live Stage Viewport — transitions dynamically to frame whatever the user is editing in Settings */}
+      <div
+        className={`stage-viewport relative z-10 h-full w-full ${
+          settingsOpen ? 'md:pr-[404px]' : ''
+        } ${
+          settingsOpen && settingsFocus === 'glow'
+            ? 'opacity-35 scale-[0.96] pointer-events-none'
+            : settingsOpen && (settingsFocus === 'clock' || settingsFocus === 'standby')
+              ? 'opacity-10 scale-[0.97] pointer-events-none'
+              : 'opacity-100 scale-100'
+        }`}
+      >
+        {settings.clearDesk ? (
+          <div
+            onClick={() => updateSettings({ clearDesk: false })}
+            role="button"
+            tabIndex={0}
+            aria-label="Exit Clear Desk mode"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                updateSettings({ clearDesk: false });
+              }
+            }}
+            className="relative z-10 h-full w-full flex flex-col items-center justify-center gap-4 cursor-pointer"
+          >
+            <SkinClock settings={settings} clockColorHex={clockColorHex} />
+            <p className="text-xs text-white/50 tracking-wide">{ui.clearDeskActive}</p>
+          </div>
+        ) : !hasTracks ? (
+          <EmptyStage
+            accentHex={accentHex}
+            hasHistory={listeningHistory.length > 0}
+            smartLoading={smartLoading}
+            onOpenSearch={() => setSearchOpen(true)}
+            onOpenAccounts={() => {
+              setPlaylistsTab('accounts');
+              setPlaylistsOpen(true);
+            }}
+            onImportFiles={handleImportFiles}
+            onStartSmartRadio={() => void enqueueSmartPicks({ force: true, autoPlayFirst: true })}
+          >
+            <SkinClock settings={settings} clockColorHex={clockColorHex} />
+          </EmptyStage>
+        ) : (
+          <div key={settings.skin} className="skin-transition h-full w-full">
+            {renderSkin()}
+          </div>
+        )}
+      </div>
+
+      {/* Dynamic Clock Live Preview Spotlight when editing Clock in Settings */}
+      {settingsOpen && settingsFocus === 'clock' && (
         <div
-          onClick={() => updateSettings({ clearDesk: false })}
-          role="button"
-          tabIndex={0}
-          aria-label="Exit Clear Desk mode"
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              updateSettings({ clearDesk: false });
-            }
-          }}
-          className="relative z-10 h-full w-full flex flex-col items-center justify-center gap-4 cursor-pointer"
+          aria-live="polite"
+          className="pointer-events-none fixed inset-0 md:right-[404px] z-20 flex flex-col items-center justify-center p-8 stage-viewport"
         >
-          <SkinClock settings={settings} clockColorHex={clockColorHex} />
-          <p className="text-xs text-white/50 tracking-wide">{ui.clearDeskActive}</p>
+          <div className="rounded-3xl border border-white/[0.08] bg-black/25 backdrop-blur-md px-10 py-8 flex flex-col items-center gap-4 max-w-[92%] shadow-2xl">
+            <span className="text-[11px] font-medium text-white/55">
+              Live clock preview · {settings.clockEnabled ? 'Visible' : 'Hidden'}
+            </span>
+            <div className={settings.clockEnabled ? 'opacity-100' : 'opacity-25'}>
+              <SkinClock
+                settings={{ ...settings, clockEnabled: true }}
+                clockColorHex={clockColorHex}
+              />
+            </div>
+          </div>
         </div>
-      ) : (
-        renderSkin()
       )}
 
-      {/* Mobile / Tablet / On-Demand Queue Drawer */}
+      {/* Standby Screen (automatic idle timer when paused, or live preview inside Settings -> Standby) */}
+      <StandbyScreen
+        active={standbyActive || (settingsOpen && settingsFocus === 'standby')}
+        style={settings.standbyStyle}
+        settings={settings}
+        clockColorHex={clockColorHex}
+        accentHex={accentHex}
+        secondaryHex={edgeSecondaryHex}
+        lastTrack={hasTracks ? activeTrack : null}
+        previewMode={settingsOpen && settingsFocus === 'standby' && !standbyActive}
+        onWake={() => {
+          lastActivityRef.current = Date.now();
+          setStandbyActive(false);
+        }}
+        onResumePlay={
+          hasTracks
+            ? () => {
+                lastActivityRef.current = Date.now();
+                setStandbyActive(false);
+                handleTogglePlay();
+              }
+            : undefined
+        }
+      />
+
+      {/* Full Interactive Queue Drawer */}
       {queueDrawerOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={ui.continuePlaying}
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 menu-backdrop flex items-end sm:items-center justify-center p-4"
           onClick={() => setQueueDrawerOpen(false)}
         >
           <div
-            className="glass-panel rounded-3xl w-full max-w-[420px] p-4"
+            className="command-surface rounded-2xl w-full max-w-[440px] p-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex justify-end mb-1">
@@ -1427,6 +2225,11 @@ export function App() {
               variant="drawer"
               source={settings.activeSource}
               language={settings.language}
+              smartShuffle={settings.smartShuffle}
+              smartLoading={smartLoading}
+              onToggleSmartShuffle={handleToggleSmartShuffle}
+              onRefreshSmartQueue={() => void enqueueSmartPicks({ force: true, replaceSmartTail: true })}
+              onRemoveTrack={handleRemoveTrackFromQueue}
               onSelectTrack={(id) => {
                 selectAndPlay(id, true);
                 setQueueDrawerOpen(false);
@@ -1444,8 +2247,9 @@ export function App() {
       {/* M1 + M3: Live non-blocking In-Stage Desktop Lyrics floating over live video */}
       <InlineStageLyrics
         open={inlineLyricsActive}
-        track={activeTrack}
-        currentTime={currentTime}
+        settingsOpen={settingsOpen}
+        track={settingsOpen && settingsFocus === 'lyrics' ? previewLyricTrack : activeTrack}
+        currentTime={settingsOpen && settingsFocus === 'lyrics' && !isPlaying ? 4.2 : currentTime}
         style={settings.lyricsStyle}
         showAlbum={settings.lyricsShowAlbum}
         offsetMs={activeOffsetMs}
@@ -1464,7 +2268,7 @@ export function App() {
 
       {/* Fullscreen Lyrics Overlay (when expanded from InlineStageLyrics) */}
       <LyricsOverlay
-        open={settings.lyricsEnabled && lyricsFullscreen && !settings.clearDesk}
+        open={settings.lyricsEnabled && lyricsFullscreen && !settings.clearDesk && hasTracks}
         track={activeTrack}
         currentTime={currentTime}
         style={settings.lyricsStyle}
@@ -1529,12 +2333,11 @@ export function App() {
       <SearchModal
         open={searchOpen}
         tracks={tracks}
+        recentTracks={recentTracksFromHistory}
         activeTrack={activeTrack}
         activeSource={settings.activeSource}
-        linkedPlatforms={settings.linkedPlatforms}
         accentHex={accentHex}
         onChangeSource={(src) => updateSettings({ activeSource: src })}
-        onTogglePlatformLink={handleTogglePlatformLink}
         onPlayNow={(id) => selectAndPlay(id, true)}
         onPlayNext={handlePlayNext}
         onAddToQueue={handleAddToQueue}
@@ -1581,10 +2384,18 @@ export function App() {
 
       <PlaylistsModal
         open={playlistsOpen}
+        initialTab={playlistsTab}
         playlists={playlists}
         currentQueue={tracks}
         activeTrack={activeTrack}
         accentHex={accentHex}
+        connectedAccounts={connectedAccounts}
+        syncingAccounts={syncingAccounts}
+        onConnectAccount={handleConnectAccount}
+        onDisconnectAccount={handleDisconnectAccount}
+        onSyncAccount={(id) => handleSyncAccounts(id)}
+        onToggleAccountAutoSync={handleToggleAccountAutoSync}
+        onStartSpotifyOAuth={handleStartSpotifyOAuth}
         onCreatePlaylist={(name, list, source, sourceUrl) => {
           setPlaylists((prev) => [
             {
@@ -1627,10 +2438,25 @@ export function App() {
         activeTrack={activeTrack}
         accentHex={accentHex}
         stickers={stickers}
+        connectedAccounts={connectedAccounts}
+        syncingAccounts={syncingAccounts}
+        onFocusChange={setSettingsFocus}
         onUpdate={updateSettings}
         onTogglePlatformLink={handleTogglePlatformLink}
         onOpenVideoSwitcher={() => setVideoSwitcherOpen(true)}
-        onOpenPlaylists={() => setPlaylistsOpen(true)}
+        onOpenPlaylists={(tab = 'playlists') => {
+          setPlaylistsTab(tab);
+          setPlaylistsOpen(true);
+        }}
+        onSyncAccounts={() => void handleSyncAccounts()}
+        onEnterStandbyNow={() => {
+          setSettingsOpen(false);
+          setSettingsFocus(null);
+          audioEngine.pause();
+          ytStageRef.current?.pause();
+          setIsPlaying(false);
+          setStandbyActive(true);
+        }}
         onReplayOnboarding={() => {
           setSettingsOpen(false);
           setOnboardingOpen(true);
@@ -1647,20 +2473,23 @@ export function App() {
           audioEngine.applyFxPreset('flat', true);
           showToast('Settings reset to defaults');
         }}
-        onClose={() => setSettingsOpen(false)}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsFocus(null);
+        }}
       />
 
-      {/* Keyboard Shortcuts & About Cadence v1.0.0 Modal (?) */}
+      {/* Keyboard Shortcuts & About Cadence Modal (?) */}
       {shortcutsOpen && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Keyboard shortcuts and About Cadence"
-          className="fixed inset-0 z-50 bg-black/62 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 menu-backdrop flex items-center justify-center p-4"
           onClick={() => setShortcutsOpen(false)}
         >
           <div
-            className="glass-panel rounded-3xl w-full max-w-[520px] p-5 flex flex-col gap-4"
+            className="command-surface rounded-2xl w-full max-w-[520px] p-5 flex flex-col gap-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
@@ -1673,7 +2502,7 @@ export function App() {
                       style={{ backgroundColor: `${accentHex}28`, color: accentHex }}
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                     >
-                      v1.0.0
+                      v1.1.0
                     </span>
                   </h2>
                   <p className="text-[11px] text-white/55">Ambient Desktop Music Player · Community Edition</p>
@@ -1765,7 +2594,9 @@ export function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 right-6 z-50 glass-pill rounded-full px-4 py-2 text-xs font-medium text-white shadow-2xl pointer-events-none"
+          className={`fixed bottom-6 right-6 ${
+            settingsOpen ? 'md:right-[416px]' : ''
+          } z-50 glass-pill rounded-full px-4 py-2 text-xs font-medium text-white shadow-2xl pointer-events-none transition-all duration-300`}
         >
           {toastMsg}
         </div>

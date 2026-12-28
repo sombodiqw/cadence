@@ -1,0 +1,333 @@
+import { Track } from '../types';
+import { deterministicPalette } from './colorExtract';
+
+export interface ListeningHistoryEntry {
+  trackId: string;
+  title: string;
+  artist: string;
+  album: string;
+  durationSec?: number;
+  youtubeVideoId?: string;
+  coverUrl: string;
+  playedAt: number;
+  playCount: number;
+  liked?: boolean;
+  completedRatio?: number;
+}
+
+interface ApiTrackRow {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  year: number;
+  durationSec: number;
+  coverUrl: string;
+  source: 'youtube' | 'deezer' | 'apple' | 'spotify';
+  audioUrl?: string;
+  youtubeVideoId?: string;
+  externalUrl?: string;
+  isPreview?: boolean;
+}
+
+const HISTORY_STORAGE_KEY = 'cadence.listeningHistory.v1';
+const MAX_HISTORY_ENTRIES = 120;
+
+const GENERIC_ARTISTS = new Set([
+  '',
+  'youtube',
+  'unknown artist',
+  'local file',
+  'cadence',
+  'search music or connect an account',
+]);
+
+function normalizeKey(artist: string, title: string): string {
+  const clean = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, '')
+      .replace(/\b(?:feat|ft|featuring)\.?\b.*$/i, '')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  return `${clean(artist)}::${clean(title)}`;
+}
+
+function buildExcludeSet(ids: string[]): Set<string> {
+  const set = new Set<string>();
+  for (const raw of ids) {
+    const id = raw.trim();
+    if (!id) continue;
+    set.add(id);
+    if (id.startsWith('yt-')) {
+      set.add(id.slice(3));
+    } else {
+      set.add(`yt-${id}`);
+    }
+  }
+  return set;
+}
+
+function mapApiRowToSmartTrack(row: ApiTrackRow): Track {
+  const palette = deterministicPalette(`${row.artist}-${row.title}-${row.album}`);
+  return {
+    id: row.id,
+    title: row.title,
+    artist: row.artist,
+    album: row.album,
+    year: row.year || new Date().getFullYear(),
+    durationSec: row.durationSec || 180,
+    coverUrl: row.coverUrl,
+    accentHex: palette.accentHex,
+    secondaryHex: palette.secondaryHex,
+    backdropGradient: palette.backdropGradient,
+    source: row.source,
+    audioUrl: row.audioUrl,
+    youtubeVideoId: row.youtubeVideoId,
+    externalUrl: row.externalUrl,
+    isPreview: Boolean(row.isPreview),
+    lyrics: [],
+    liked: false,
+    addedBy: 'smart-shuffle',
+  };
+}
+
+export function loadListeningHistory(): ListeningHistoryEntry[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ListeningHistoryEntry[]).slice(0, MAX_HISTORY_ENTRIES) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveListeningHistory(history: ListeningHistoryEntry[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      HISTORY_STORAGE_KEY,
+      JSON.stringify(history.slice(0, MAX_HISTORY_ENTRIES)),
+    );
+  } catch {
+    // storage quota or private mode
+  }
+}
+
+export function recordTrackPlay(
+  history: ListeningHistoryEntry[],
+  track: Track,
+  completedRatio?: number,
+  now = Date.now(),
+): ListeningHistoryEntry[] {
+  if (!track || !track.id || track.id === '__idle__') return history;
+
+  const clampedRatio =
+    typeof completedRatio === 'number' && Number.isFinite(completedRatio)
+      ? Math.max(0, Math.min(1, completedRatio))
+      : undefined;
+
+  const existingIdx = history.findIndex(
+    (entry) =>
+      entry.trackId === track.id ||
+      (Boolean(track.youtubeVideoId) && entry.youtubeVideoId === track.youtubeVideoId),
+  );
+
+  const validDurationSec =
+    typeof track.durationSec === 'number' && Number.isFinite(track.durationSec) && track.durationSec > 0
+      ? track.durationSec
+      : undefined;
+
+  let updatedEntry: ListeningHistoryEntry;
+  if (existingIdx >= 0) {
+    const prev = history[existingIdx];
+    const blendedRatio =
+      clampedRatio === undefined
+        ? prev.completedRatio
+        : prev.completedRatio === undefined
+          ? clampedRatio
+          : (prev.completedRatio + clampedRatio) / 2;
+    updatedEntry = {
+      ...prev,
+      trackId: track.id,
+      title: track.title || prev.title,
+      artist: track.artist || prev.artist,
+      album: track.album || prev.album,
+      durationSec: validDurationSec ?? prev.durationSec,
+      youtubeVideoId: track.youtubeVideoId ?? prev.youtubeVideoId,
+      coverUrl: track.coverUrl || prev.coverUrl,
+      playedAt: now,
+      playCount: prev.playCount + 1,
+      liked: track.liked ?? prev.liked,
+      completedRatio: blendedRatio,
+    };
+  } else {
+    updatedEntry = {
+      trackId: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationSec: validDurationSec,
+      youtubeVideoId: track.youtubeVideoId,
+      coverUrl: track.coverUrl,
+      playedAt: now,
+      playCount: 1,
+      liked: track.liked,
+      completedRatio: clampedRatio,
+    };
+  }
+
+  const rest = existingIdx >= 0 ? history.filter((_, idx) => idx !== existingIdx) : history;
+  return [updatedEntry, ...rest].slice(0, MAX_HISTORY_ENTRIES);
+}
+
+export function getTopSeedArtists(
+  history: ListeningHistoryEntry[],
+  currentArtist?: string,
+  max = 4,
+  now = Date.now(),
+): string[] {
+  const scores = new Map<string, { name: string; score: number }>();
+
+  for (const entry of history) {
+    const rawArtist = entry.artist?.trim() ?? '';
+    const key = rawArtist.toLowerCase();
+    if (GENERIC_ARTISTS.has(key)) continue;
+
+    const ageDays = Math.max(0, (now - entry.playedAt) / (1000 * 60 * 60 * 24));
+    const recencyDecay = Math.exp(-ageDays / 14);
+    const playWeight = 1 + Math.min(Math.max(1, entry.playCount), 20) * 1.4;
+    const completionFactor =
+      entry.completedRatio === undefined
+        ? 0.85
+        : 0.35 + 0.9 * Math.max(0, Math.min(1, entry.completedRatio));
+    const likeBoost = entry.liked ? 1.55 : 1.0;
+
+    const delta = playWeight * recencyDecay * completionFactor * likeBoost;
+    const prev = scores.get(key);
+    if (prev) {
+      prev.score += delta;
+    } else {
+      scores.set(key, { name: rawArtist, score: delta });
+    }
+  }
+
+  const trimmedCurrent = currentArtist?.trim() ?? '';
+  const currentKey = trimmedCurrent.toLowerCase();
+  if (trimmedCurrent && !GENERIC_ARTISTS.has(currentKey)) {
+    const prev = scores.get(currentKey);
+    if (prev) {
+      prev.score += 1.25;
+    } else {
+      scores.set(currentKey, { name: trimmedCurrent, score: 1.25 });
+    }
+  }
+
+  return Array.from(scores.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, Math.max(1, max))
+    .map((item) => item.name);
+}
+
+export function deduplicateSmartTracks(
+  candidates: Track[],
+  existingQueueIds: string[],
+  currentTrack?: Track | null,
+): Track[] {
+  const excludeSet = buildExcludeSet(existingQueueIds);
+  if (currentTrack?.id) {
+    for (const id of buildExcludeSet([currentTrack.id])) excludeSet.add(id);
+  }
+  if (currentTrack?.youtubeVideoId) {
+    for (const id of buildExcludeSet([currentTrack.youtubeVideoId])) excludeSet.add(id);
+  }
+
+  const seenKeys = new Set<string>();
+  if (currentTrack?.artist && currentTrack?.title) {
+    seenKeys.add(normalizeKey(currentTrack.artist, currentTrack.title));
+  }
+
+  const out: Track[] = [];
+  const seenIds = new Set<string>();
+  for (const track of candidates) {
+    const vid = track.youtubeVideoId ?? '';
+    if (excludeSet.has(track.id) || (vid && excludeSet.has(vid))) continue;
+    if (seenIds.has(track.id) || (vid && seenIds.has(vid))) continue;
+    const key = normalizeKey(track.artist, track.title);
+    if (seenKeys.has(key)) continue;
+
+    seenIds.add(track.id);
+    if (vid) seenIds.add(vid);
+    seenKeys.add(key);
+    out.push(track);
+  }
+  return out;
+}
+
+export async function fetchSmartNextTracks(params: {
+  currentTrack?: Track | null;
+  history: ListeningHistoryEntry[];
+  existingQueueIds: string[];
+  limit?: number;
+  signal?: AbortSignal;
+}): Promise<Track[]> {
+  const { currentTrack, history, existingQueueIds, limit = 6, signal } = params;
+  const seedArtists = getTopSeedArtists(history, currentTrack?.artist, 4);
+
+  const recentHistoryIds = history
+    .slice(0, 25)
+    .flatMap((h) => (h.youtubeVideoId ? [h.trackId, h.youtubeVideoId] : [h.trackId]));
+
+  const combinedExclude = Array.from(
+    new Set([
+      ...existingQueueIds,
+      ...recentHistoryIds,
+      ...(currentTrack?.id && currentTrack.id !== '__idle__' ? [currentTrack.id] : []),
+      ...(currentTrack?.youtubeVideoId ? [currentTrack.youtubeVideoId] : []),
+    ]),
+  ).slice(0, 60);
+
+  const qs = new URLSearchParams();
+  if (currentTrack?.youtubeVideoId) qs.set('videoId', currentTrack.youtubeVideoId);
+  if (currentTrack?.artist && !GENERIC_ARTISTS.has(currentTrack.artist.toLowerCase())) {
+    qs.set('artist', currentTrack.artist);
+  }
+  if (currentTrack?.title && currentTrack.id !== '__idle__') {
+    qs.set('title', currentTrack.title);
+  }
+  if (seedArtists.length > 0) qs.set('seedArtists', seedArtists.join(','));
+  if (combinedExclude.length > 0) qs.set('excludeIds', combinedExclude.join(','));
+  qs.set('limit', String(limit));
+
+  try {
+    const res = await fetch(`/api/smart-next?${qs.toString()}`, { signal });
+    if (res.ok) {
+      const data = (await res.json()) as { tracks?: ApiTrackRow[] };
+      const mapped = (data.tracks ?? []).map(mapApiRowToSmartTrack);
+      const unique = deduplicateSmartTracks(mapped, existingQueueIds, currentTrack);
+      if (unique.length > 0) return unique.slice(0, limit);
+    }
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') throw err;
+  }
+
+  // Graceful fallback to /api/search using top seed artist or current artist
+  const fallbackSeed = seedArtists[0] || currentTrack?.artist || '';
+  if (!fallbackSeed || GENERIC_ARTISTS.has(fallbackSeed.toLowerCase())) return [];
+
+  try {
+    const searchRes = await fetch(
+      `/api/search?q=${encodeURIComponent(`${fallbackSeed} music`)}&source=youtube`,
+      { signal },
+    );
+    if (!searchRes.ok) return [];
+    const searchData = (await searchRes.json()) as { results?: ApiTrackRow[] };
+    const mapped = (searchData.results ?? []).map(mapApiRowToSmartTrack);
+    return deduplicateSmartTracks(mapped, existingQueueIds, currentTrack).slice(0, limit);
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') throw err;
+    return [];
+  }
+}

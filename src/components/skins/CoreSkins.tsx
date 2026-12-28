@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Music2 } from 'lucide-react';
 import { MusicSource, PlayerSettings, SKIN_META, Track } from '../../types';
 import { getStrings } from '../../utils/i18n';
 import { formatTime } from '../../utils/lrc';
@@ -17,6 +17,7 @@ export interface SkinProps {
   clockColorHex: string;
   activeLyricText: string | null;
   inlineLyricsActive: boolean;
+  settingsOpen?: boolean;
   sourceMenuOpen: boolean;
   onToggleSourceMenu: () => void;
   onSelectSource: (source: MusicSource) => void;
@@ -40,6 +41,38 @@ export interface SkinProps {
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onShuffleQueue: () => void;
+  smartShuffle?: boolean;
+  smartLoading?: boolean;
+  onToggleSmartShuffle?: () => void;
+  onRefreshSmartQueue?: () => void;
+  onRemoveTrack?: (id: string) => void;
+}
+
+export function CoverArt({
+  track,
+  alt,
+  className = 'h-full w-full object-cover',
+  iconClassName = 'h-7 w-7',
+}: {
+  track: Track;
+  alt: string;
+  className?: string;
+  iconClassName?: string;
+}) {
+  if (track.coverUrl) {
+    return <img src={track.coverUrl} alt={alt} className={className} />;
+  }
+  return (
+    <div
+      aria-label={alt}
+      style={{
+        background: `linear-gradient(135deg, ${track.accentHex}38, ${track.secondaryHex}24 55%, rgba(12,15,24,0.92))`,
+      }}
+      className={`${className} flex items-center justify-center text-white/45`}
+    >
+      <Music2 className={iconClassName} />
+    </div>
+  );
 }
 
 export function SkinDots({
@@ -106,10 +139,25 @@ export function SkinClock({
   );
 }
 
+export function getVisibleOffsets(len: number, maxRadius: number): number[] {
+  if (len <= 1 || maxRadius <= 0) return [0];
+  if (len === 2) return [0, 1];
+  if (len === 3) return [-1, 0, 1];
+  if (len === 4) {
+    return maxRadius >= 2 ? [-1, 0, 1, 2] : [-1, 0, 1];
+  }
+  const radius = Math.min(maxRadius, Math.floor((len - 1) / 2));
+  const out: number[] = [];
+  for (let i = -radius; i <= radius; i++) {
+    out.push(i);
+  }
+  return out;
+}
+
 /** S01 — Albums: 3D Cover Flow stack + left floating glass queue + bottom glass pill */
 export function AlbumsSkin(props: SkinProps) {
   const { tracks, activeTrack, activeIndex, settings, accentHex, clockColorHex } = props;
-  const visibleOffsets = [-2, -1, 0, 1, 2];
+  const visibleOffsets = getVisibleOffsets(tracks.length, 2);
 
   const getTrackAt = (offset: number) => {
     if (tracks.length === 0) return activeTrack;
@@ -125,20 +173,28 @@ export function AlbumsSkin(props: SkinProps) {
 
       {/* Middle stage: Left floating queue + Center 3D Cover Flow */}
       <div className="relative flex-1 flex items-center justify-center my-1 min-h-0">
-        <div className="hidden xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
-          <QueueSidebar
-            tracks={tracks}
-            activeId={activeTrack.id}
-            isPlaying={props.isPlaying}
-            accentHex={accentHex}
-            variant="floating-glass"
-            source={settings.activeSource}
-            language={settings.language}
-            onSelectTrack={props.onSelectTrack}
-            onShuffleQueue={props.onShuffleQueue}
-            onOpenImport={props.onOpenSearch}
-          />
-        </div>
+        {!props.settingsOpen && (
+          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+            <QueueSidebar
+              tracks={tracks}
+              activeId={activeTrack.id}
+              isPlaying={props.isPlaying}
+              accentHex={accentHex}
+              variant="floating-glass"
+              source={settings.activeSource}
+              language={settings.language}
+              smartShuffle={props.smartShuffle}
+              smartLoading={props.smartLoading}
+              onSelectTrack={props.onSelectTrack}
+              onShuffleQueue={props.onShuffleQueue}
+              onOpenImport={props.onOpenSearch}
+              onToggleSmartShuffle={props.onToggleSmartShuffle}
+              onRefreshSmartQueue={props.onRefreshSmartQueue}
+              onRemoveTrack={props.onRemoveTrack}
+              onExpandQueue={props.onOpenQueue}
+            />
+          </div>
+        )}
 
         <div
           className={`relative flex items-center justify-center w-full max-w-[780px] h-[250px] sm:h-[315px] overflow-visible transition-all duration-300 ${
@@ -182,8 +238,8 @@ export function AlbumsSkin(props: SkinProps) {
                 }`}
               >
                 <div className="relative aspect-square w-full overflow-hidden">
-                  <img
-                    src={t.coverUrl}
+                  <CoverArt
+                    track={t}
                     alt={`${t.title} cover`}
                     className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
                   />
@@ -208,6 +264,8 @@ export function AlbumsSkin(props: SkinProps) {
             onSelectSkinIndex={props.onSelectSkinIndex}
           />
           <QuickActionCluster
+            queueCount={tracks.length}
+            nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
             onOpenGrid={props.onOpenGrid}
             onOpenQueue={props.onOpenQueue}
             onOpenSearch={props.onOpenSearch}
@@ -228,6 +286,8 @@ export function AlbumsSkin(props: SkinProps) {
           onToggleLike={props.onToggleLike}
           onToggleRepeat={props.onToggleRepeat}
           onToggleShuffle={props.onToggleShuffle}
+          smartShuffle={props.smartShuffle}
+          onToggleSmartShuffle={props.onToggleSmartShuffle}
           onToggleLyrics={props.onToggleLyrics}
           onToggleEq={props.onToggleEq}
           onToggleClearDesk={props.onToggleClearDesk}
@@ -249,7 +309,7 @@ export function AlbumsSkin(props: SkinProps) {
 export function ArcSkin(props: SkinProps) {
   const { tracks, activeTrack, activeIndex, currentTime, settings, accentHex, clockColorHex } = props;
   const pct = activeTrack.durationSec > 0 ? Math.min(1, currentTime / activeTrack.durationSec) : 0;
-  const offsets = [-2, -1, 0, 1, 2];
+  const offsets = getVisibleOffsets(tracks.length, 2);
 
   const getTrackAt = (offset: number) =>
     tracks[((activeIndex + offset) % tracks.length + tracks.length) % tracks.length] ?? activeTrack;
@@ -263,20 +323,28 @@ export function ArcSkin(props: SkinProps) {
       </div>
 
       <div className="relative flex-1 flex flex-col items-center justify-end pb-2">
-        <div className="hidden xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
-          <QueueSidebar
-            tracks={tracks}
-            activeId={activeTrack.id}
-            isPlaying={props.isPlaying}
-            accentHex={accentHex}
-            variant="floating-glass"
-            source={settings.activeSource}
-            language={settings.language}
-            onSelectTrack={props.onSelectTrack}
-            onShuffleQueue={props.onShuffleQueue}
-            onOpenImport={props.onOpenSearch}
-          />
-        </div>
+        {!props.settingsOpen && (
+          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+            <QueueSidebar
+              tracks={tracks}
+              activeId={activeTrack.id}
+              isPlaying={props.isPlaying}
+              accentHex={accentHex}
+              variant="floating-glass"
+              source={settings.activeSource}
+              language={settings.language}
+              smartShuffle={props.smartShuffle}
+              smartLoading={props.smartLoading}
+              onSelectTrack={props.onSelectTrack}
+              onShuffleQueue={props.onShuffleQueue}
+              onOpenImport={props.onOpenSearch}
+              onToggleSmartShuffle={props.onToggleSmartShuffle}
+              onRefreshSmartQueue={props.onRefreshSmartQueue}
+              onRemoveTrack={props.onRemoveTrack}
+              onExpandQueue={props.onOpenQueue}
+            />
+          </div>
+        )}
 
         <div
           className={`relative flex items-end justify-center gap-2.5 sm:gap-4 mb-2 transition-all duration-300 ${
@@ -306,7 +374,7 @@ export function ArcSkin(props: SkinProps) {
                       : 'hidden sm:block w-24 h-24 opacity-65 hover:opacity-100'
                 }`}
               >
-                <img src={t.coverUrl} alt={t.title} className="h-full w-full object-cover" />
+                <CoverArt track={t} alt={t.title} />
               </button>
             );
           })}
@@ -348,6 +416,8 @@ export function ArcSkin(props: SkinProps) {
               <div className="text-xs text-white/65 truncate">{activeTrack.artist} · {activeTrack.album}</div>
             </div>
             <QuickActionCluster
+              queueCount={tracks.length}
+              nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
               onOpenGrid={props.onOpenGrid}
               onOpenQueue={props.onOpenQueue}
               onOpenSearch={props.onOpenSearch}
@@ -372,6 +442,8 @@ export function ArcSkin(props: SkinProps) {
           onToggleLike={props.onToggleLike}
           onToggleRepeat={props.onToggleRepeat}
           onToggleShuffle={props.onToggleShuffle}
+          smartShuffle={props.smartShuffle}
+          onToggleSmartShuffle={props.onToggleSmartShuffle}
           onToggleLyrics={props.onToggleLyrics}
           onToggleEq={props.onToggleEq}
           onToggleClearDesk={props.onToggleClearDesk}
@@ -393,7 +465,7 @@ export function ArcSkin(props: SkinProps) {
 export function PearlSkin(props: SkinProps) {
   const { tracks, activeTrack, activeIndex, currentTime, settings, accentHex, clockColorHex } = props;
   const pct = activeTrack.durationSec > 0 ? Math.min(100, (currentTime / activeTrack.durationSec) * 100) : 0;
-  const offsets = [-3, -2, -1, 0, 1, 2, 3];
+  const offsets = getVisibleOffsets(tracks.length, 3);
 
   const getTrackAt = (offset: number) =>
     tracks[((activeIndex + offset) % tracks.length + tracks.length) % tracks.length] ?? activeTrack;
@@ -409,20 +481,28 @@ export function PearlSkin(props: SkinProps) {
       </div>
 
       <div className="relative flex-1 flex items-center justify-center">
-        <div className="hidden xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
-          <QueueSidebar
-            tracks={tracks}
-            activeId={activeTrack.id}
-            isPlaying={props.isPlaying}
-            accentHex={accentHex}
-            variant="floating-glass"
-            source={settings.activeSource}
-            language={settings.language}
-            onSelectTrack={props.onSelectTrack}
-            onShuffleQueue={props.onShuffleQueue}
-            onOpenImport={props.onOpenSearch}
-          />
-        </div>
+        {!props.settingsOpen && (
+          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+            <QueueSidebar
+              tracks={tracks}
+              activeId={activeTrack.id}
+              isPlaying={props.isPlaying}
+              accentHex={accentHex}
+              variant="floating-glass"
+              source={settings.activeSource}
+              language={settings.language}
+              smartShuffle={props.smartShuffle}
+              smartLoading={props.smartLoading}
+              onSelectTrack={props.onSelectTrack}
+              onShuffleQueue={props.onShuffleQueue}
+              onOpenImport={props.onOpenSearch}
+              onToggleSmartShuffle={props.onToggleSmartShuffle}
+              onRefreshSmartQueue={props.onRefreshSmartQueue}
+              onRemoveTrack={props.onRemoveTrack}
+              onExpandQueue={props.onOpenQueue}
+            />
+          </div>
+        )}
 
         <div
           className={`flex items-center justify-center gap-2.5 sm:gap-3.5 max-w-full overflow-hidden px-2 transition-all duration-300 ${
@@ -451,7 +531,7 @@ export function PearlSkin(props: SkinProps) {
                   isCenter ? 'shadow-2xl scale-100' : 'opacity-72 hover:opacity-100'
                 }`}
               >
-                <img src={t.coverUrl} alt={t.title} className="h-full w-full object-cover" />
+                <CoverArt track={t} alt={t.title} />
               </button>
             );
           })}
@@ -462,6 +542,8 @@ export function PearlSkin(props: SkinProps) {
         <div className="w-full flex items-center justify-between">
           <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
           <QuickActionCluster
+            queueCount={tracks.length}
+            nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
             onOpenGrid={props.onOpenGrid}
             onOpenQueue={props.onOpenQueue}
             onOpenSearch={props.onOpenSearch}
@@ -501,6 +583,8 @@ export function PearlSkin(props: SkinProps) {
           onToggleLike={props.onToggleLike}
           onToggleRepeat={props.onToggleRepeat}
           onToggleShuffle={props.onToggleShuffle}
+          smartShuffle={props.smartShuffle}
+          onToggleSmartShuffle={props.onToggleSmartShuffle}
           onToggleLyrics={props.onToggleLyrics}
           onToggleEq={props.onToggleEq}
           onToggleClearDesk={props.onToggleClearDesk}
@@ -520,7 +604,7 @@ export function PearlSkin(props: SkinProps) {
 
 /** S04 — Dial: Centered circular vinyl dial with progress ring + interactive seek + right radial orbit */
 export function DialSkin(props: SkinProps) {
-  const { tracks, activeTrack, currentTime, settings, accentHex, clockColorHex } = props;
+  const { tracks, activeTrack, activeIndex, currentTime, settings, accentHex, clockColorHex } = props;
   const pct = activeTrack.durationSec > 0 ? Math.min(1, currentTime / activeTrack.durationSec) : 0;
   const r = 128;
   const circumference = 2 * Math.PI * r;
@@ -533,20 +617,28 @@ export function DialSkin(props: SkinProps) {
       </div>
 
       <div className="relative flex-1 flex items-center justify-center min-h-0">
-        <div className="hidden xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
-          <QueueSidebar
-            tracks={tracks}
-            activeId={activeTrack.id}
-            isPlaying={props.isPlaying}
-            accentHex={accentHex}
-            variant="floating-glass"
-            source={settings.activeSource}
-            language={settings.language}
-            onSelectTrack={props.onSelectTrack}
-            onShuffleQueue={props.onShuffleQueue}
-            onOpenImport={props.onOpenSearch}
-          />
-        </div>
+        {!props.settingsOpen && (
+          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+            <QueueSidebar
+              tracks={tracks}
+              activeId={activeTrack.id}
+              isPlaying={props.isPlaying}
+              accentHex={accentHex}
+              variant="floating-glass"
+              source={settings.activeSource}
+              language={settings.language}
+              smartShuffle={props.smartShuffle}
+              smartLoading={props.smartLoading}
+              onSelectTrack={props.onSelectTrack}
+              onShuffleQueue={props.onShuffleQueue}
+              onOpenImport={props.onOpenSearch}
+              onToggleSmartShuffle={props.onToggleSmartShuffle}
+              onRefreshSmartQueue={props.onRefreshSmartQueue}
+              onRemoveTrack={props.onRemoveTrack}
+              onExpandQueue={props.onOpenQueue}
+            />
+          </div>
+        )}
 
         <div
           className={`relative flex items-center justify-center transition-all duration-300 ${
@@ -577,9 +669,10 @@ export function DialSkin(props: SkinProps) {
                 aria-label={props.isPlaying ? 'Pause dial playback' : 'Play dial playback'}
                 className="relative w-[214px] h-[214px] sm:w-[250px] sm:h-[250px] rounded-full overflow-hidden shadow-2xl border border-white/22 group"
               >
-                <img
-                  src={activeTrack.coverUrl}
+                <CoverArt
+                  track={activeTrack}
                   alt={activeTrack.title}
+                  iconClassName="h-10 w-10"
                   className={`h-full w-full object-cover transition-transform duration-700 ${
                     props.isPlaying ? 'scale-105' : 'scale-100'
                   }`}
@@ -634,7 +727,7 @@ export function DialSkin(props: SkinProps) {
                     isActive ? 'bg-white/16 shadow-lg' : 'bg-black/40 hover:bg-white/10'
                   }`}
                 >
-                  <img src={t.coverUrl} alt={t.title} className="w-8 h-8 rounded-lg object-cover" />
+                  <CoverArt track={t} alt={t.title} className="w-8 h-8 rounded-lg object-cover shrink-0" iconClassName="h-4 w-4" />
                   <div className="text-left pr-2 max-w-[125px]">
                     <div className="text-xs font-semibold text-white truncate">{t.album}</div>
                     <div className="text-[10px] text-white/60 truncate">{t.artist}</div>
@@ -650,6 +743,8 @@ export function DialSkin(props: SkinProps) {
         <div className="w-full max-w-[620px] flex items-center justify-between px-2">
           <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
           <QuickActionCluster
+            queueCount={tracks.length}
+            nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
             onOpenGrid={props.onOpenGrid}
             onOpenQueue={props.onOpenQueue}
             onOpenSearch={props.onOpenSearch}
@@ -670,6 +765,8 @@ export function DialSkin(props: SkinProps) {
           onToggleLike={props.onToggleLike}
           onToggleRepeat={props.onToggleRepeat}
           onToggleShuffle={props.onToggleShuffle}
+          smartShuffle={props.smartShuffle}
+          onToggleSmartShuffle={props.onToggleSmartShuffle}
           onToggleLyrics={props.onToggleLyrics}
           onToggleEq={props.onToggleEq}
           onToggleClearDesk={props.onToggleClearDesk}
@@ -691,7 +788,7 @@ export function DialSkin(props: SkinProps) {
 export function StudioSkin(props: SkinProps) {
   const { tracks, activeTrack, activeIndex, currentTime, settings, accentHex, clockColorHex } = props;
   const pct = activeTrack.durationSec > 0 ? Math.min(100, (currentTime / activeTrack.durationSec) * 100) : 0;
-  const offsets = [-2, -1, 0, 1, 2];
+  const offsets = getVisibleOffsets(tracks.length, 2);
   const getTrackAt = (offset: number) =>
     tracks[((activeIndex + offset) % tracks.length + tracks.length) % tracks.length] ?? activeTrack;
 
@@ -701,9 +798,17 @@ export function StudioSkin(props: SkinProps) {
         <SkinClock settings={settings} clockColorHex={clockColorHex} compact />
       </div>
 
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-6 items-center max-w-[1220px] w-full mx-auto min-h-0">
+      <div
+        className={`flex-1 grid grid-cols-1 ${
+          props.settingsOpen ? '' : 'lg:grid-cols-[1fr_320px]'
+        } gap-6 items-center max-w-[1220px] w-full mx-auto min-h-0`}
+      >
         <div className="flex flex-col items-center gap-3.5">
-          <div className="flex items-center justify-center gap-3">
+          <div
+            className={`flex items-center justify-center gap-3 transition-all duration-300 ${
+              props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+            }`}
+          >
             {offsets.map((offset) => {
               const t = getTrackAt(offset);
               const abs = Math.abs(offset);
@@ -723,7 +828,7 @@ export function StudioSkin(props: SkinProps) {
                         : 'hidden sm:block w-20 h-20 opacity-60 hover:opacity-95'
                   }`}
                 >
-                  <img src={t.coverUrl} alt={t.title} className="h-full w-full object-cover" />
+                  <CoverArt track={t} alt={t.title} />
                 </button>
               );
             })}
@@ -757,6 +862,8 @@ export function StudioSkin(props: SkinProps) {
           <div className="w-full max-w-[520px] flex items-center justify-between">
             <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
             <QuickActionCluster
+              queueCount={tracks.length}
+              nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
               onOpenGrid={props.onOpenGrid}
               onOpenQueue={props.onOpenQueue}
               onOpenSearch={props.onOpenSearch}
@@ -778,6 +885,8 @@ export function StudioSkin(props: SkinProps) {
             onToggleLike={props.onToggleLike}
             onToggleRepeat={props.onToggleRepeat}
             onToggleShuffle={props.onToggleShuffle}
+            smartShuffle={props.smartShuffle}
+            onToggleSmartShuffle={props.onToggleSmartShuffle}
             onToggleLyrics={props.onToggleLyrics}
             onToggleEq={props.onToggleEq}
             onToggleClearDesk={props.onToggleClearDesk}
@@ -792,20 +901,32 @@ export function StudioSkin(props: SkinProps) {
           />
         </div>
 
-        <div className="hidden lg:block">
-          <QueueSidebar
-            tracks={tracks}
-            activeId={activeTrack.id}
-            isPlaying={props.isPlaying}
-            accentHex={accentHex}
-            variant="opaque-right"
-            source={settings.activeSource}
-            language={settings.language}
-            onSelectTrack={props.onSelectTrack}
-            onShuffleQueue={props.onShuffleQueue}
-            onOpenImport={props.onOpenSearch}
-          />
-        </div>
+        {!props.settingsOpen && (
+          <div
+            className={`hidden lg:block transition-all duration-300 ${
+              props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+            }`}
+          >
+            <QueueSidebar
+              tracks={tracks}
+              activeId={activeTrack.id}
+              isPlaying={props.isPlaying}
+              accentHex={accentHex}
+              variant="opaque-right"
+              source={settings.activeSource}
+              language={settings.language}
+              smartShuffle={props.smartShuffle}
+              smartLoading={props.smartLoading}
+              onSelectTrack={props.onSelectTrack}
+              onShuffleQueue={props.onShuffleQueue}
+              onOpenImport={props.onOpenSearch}
+              onToggleSmartShuffle={props.onToggleSmartShuffle}
+              onRefreshSmartQueue={props.onRefreshSmartQueue}
+              onRemoveTrack={props.onRemoveTrack}
+              onExpandQueue={props.onOpenQueue}
+            />
+          </div>
+        )}
       </div>
 
       <div className="flex items-center justify-center gap-3 text-[11px] text-white/55">

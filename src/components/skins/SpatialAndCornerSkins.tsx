@@ -25,7 +25,7 @@ import { formatTime } from '../../utils/lrc';
 import { PlatformIcon } from '../BrandIcons';
 import { ControlsBar, QuickActionCluster } from '../ControlsBar';
 import { QueueSidebar } from '../QueueSidebar';
-import { SkinClock, SkinDots, SkinProps } from './CoreSkins';
+import { CoverArt, SkinClock, SkinDots, SkinProps } from './CoreSkins';
 
 /** S06 — Spotlight: Bento dashboard (NOW PLAYING serif hero + Albums grid + right Queue & Mini Player + mobile controls) */
 export function SpotlightSkin(props: SkinProps) {
@@ -39,10 +39,16 @@ export function SpotlightSkin(props: SkinProps) {
         <SkinClock settings={settings} clockColorHex={clockColorHex} compact />
       </div>
 
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-[1.55fr_0.95fr] gap-4 max-w-[1160px] w-full mx-auto items-center min-h-0">
+      <div
+        className={`flex-1 grid grid-cols-1 ${
+          props.settingsOpen ? '' : 'lg:grid-cols-[1.55fr_0.95fr]'
+        } gap-4 max-w-[1160px] w-full mx-auto items-center min-h-0 transition-all duration-300 ${
+          props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+        }`}
+      >
         <div className="flex flex-col gap-3.5 min-w-0">
           <div className="glass-panel rounded-3xl overflow-hidden grid grid-cols-1 sm:grid-cols-[1.2fr_0.85fr] min-h-[195px]">
-            <div className="p-5 sm:p-6 flex flex-col justify-between">
+            <div className="p-5 sm:p-6 flex flex-col justify-between min-w-0">
               <div>
                 <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/60">
                   {ui.nowPlaying}
@@ -82,7 +88,7 @@ export function SpotlightSkin(props: SkinProps) {
               </div>
             </div>
             <div className="relative hidden sm:block overflow-hidden">
-              <img src={activeTrack.coverUrl} alt={activeTrack.title} className="h-full w-full object-cover" />
+              <CoverArt track={activeTrack} alt={activeTrack.title} iconClassName="h-10 w-10" />
               <div className="absolute inset-0 bg-gradient-to-r from-[#10131d] via-transparent to-transparent" />
             </div>
           </div>
@@ -93,6 +99,8 @@ export function SpotlightSkin(props: SkinProps) {
               <div className="flex items-center gap-3">
                 <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
                 <QuickActionCluster
+                  queueCount={tracks.length}
+                  nextTrackTitle={tracks.length > 1 ? tracks[(props.activeIndex + 1) % tracks.length]?.title : undefined}
                   onOpenGrid={props.onOpenGrid}
                   onOpenQueue={props.onOpenQueue}
                   onOpenSearch={props.onOpenSearch}
@@ -109,7 +117,11 @@ export function SpotlightSkin(props: SkinProps) {
                       style={{ borderColor: active ? accentHex : 'rgba(255,255,255,0.12)' }}
                       className="aspect-square rounded-xl overflow-hidden border mb-1.5"
                     >
-                      <img src={t.coverUrl} alt={t.album} className="h-full w-full object-cover group-hover:scale-105 transition" />
+                      <CoverArt
+                        track={t}
+                        alt={t.album}
+                        className="h-full w-full object-cover group-hover:scale-105 transition"
+                      />
                     </div>
                     <div className="text-xs font-medium text-white truncate">{t.album}</div>
                     <div className="text-[10px] text-white/55">{t.year} · Album</div>
@@ -121,7 +133,8 @@ export function SpotlightSkin(props: SkinProps) {
         </div>
 
         {/* Right column: Continue Playing + Mini Player card */}
-        <div className="hidden lg:flex flex-col gap-3.5">
+        {!props.settingsOpen && (
+          <div className="hidden lg:flex flex-col gap-3.5">
           <QueueSidebar
             tracks={tracks}
             activeId={activeTrack.id}
@@ -130,9 +143,15 @@ export function SpotlightSkin(props: SkinProps) {
             variant="bento"
             source={settings.activeSource}
             language={settings.language}
+            smartShuffle={props.smartShuffle}
+            smartLoading={props.smartLoading}
             onSelectTrack={props.onSelectTrack}
             onShuffleQueue={props.onShuffleQueue}
             onOpenImport={props.onOpenSearch}
+            onToggleSmartShuffle={props.onToggleSmartShuffle}
+            onRefreshSmartQueue={props.onRefreshSmartQueue}
+            onRemoveTrack={props.onRemoveTrack}
+            onExpandQueue={props.onOpenQueue}
           />
           <div className="rounded-2xl bg-[#0d1017]/92 backdrop-blur-xl border border-white/12 p-4 shadow-2xl">
             <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -225,11 +244,12 @@ export function SpotlightSkin(props: SkinProps) {
               </div>
             </div>
           </div>
-        </div>
+          </div>
+        )}
       </div>
 
-      {/* Mobile & Tablet (< lg) compact controls so Spotlight never loses playback controls */}
-      <div className="flex lg:hidden justify-center pt-2">
+      {/* Mobile & Tablet (< lg) or when Settings Inspector collapses the side column */}
+      <div className={`flex ${props.settingsOpen ? '' : 'lg:hidden'} justify-center pt-2`}>
         <ControlsBar
           track={activeTrack}
           isPlaying={props.isPlaying}
@@ -244,6 +264,8 @@ export function SpotlightSkin(props: SkinProps) {
           onToggleLike={props.onToggleLike}
           onToggleRepeat={props.onToggleRepeat}
           onToggleShuffle={props.onToggleShuffle}
+          smartShuffle={props.smartShuffle}
+          onToggleSmartShuffle={props.onToggleSmartShuffle}
           onToggleLyrics={props.onToggleLyrics}
           onToggleEq={props.onToggleEq}
           onToggleClearDesk={props.onToggleClearDesk}
@@ -277,21 +299,33 @@ export function VisionSkin(props: SkinProps) {
         <SkinClock settings={settings} clockColorHex={clockColorHex} compact />
       </div>
 
-      <div className="flex-1 flex items-center justify-center gap-5 max-w-[1260px] w-full mx-auto min-h-0">
-        <div className="hidden xl:block shrink-0">
-          <QueueSidebar
-            tracks={tracks}
-            activeId={activeTrack.id}
-            isPlaying={props.isPlaying}
-            accentHex={accentHex}
-            variant="spatial-left"
-            source={settings.activeSource}
-            language={settings.language}
-            onSelectTrack={props.onSelectTrack}
-            onShuffleQueue={props.onShuffleQueue}
-            onOpenImport={props.onOpenSearch}
-          />
-        </div>
+      <div
+        className={`flex-1 flex items-center justify-center gap-5 max-w-[1260px] w-full mx-auto min-h-0 transition-all duration-300 ${
+          props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+        }`}
+      >
+        {!props.settingsOpen && (
+          <div className="hidden xl:block shrink-0">
+            <QueueSidebar
+              tracks={tracks}
+              activeId={activeTrack.id}
+              isPlaying={props.isPlaying}
+              accentHex={accentHex}
+              variant="spatial-left"
+              source={settings.activeSource}
+              language={settings.language}
+              smartShuffle={props.smartShuffle}
+              smartLoading={props.smartLoading}
+              onSelectTrack={props.onSelectTrack}
+              onShuffleQueue={props.onShuffleQueue}
+              onOpenImport={props.onOpenSearch}
+              onToggleSmartShuffle={props.onToggleSmartShuffle}
+              onRefreshSmartQueue={props.onRefreshSmartQueue}
+              onRemoveTrack={props.onRemoveTrack}
+              onExpandQueue={props.onOpenQueue}
+            />
+          </div>
+        )}
 
         <div className="glass-panel rounded-[28px] p-5 flex-1 max-w-[560px] flex flex-col gap-4">
           <div className="flex items-start justify-between gap-4">
@@ -331,10 +365,11 @@ export function VisionSkin(props: SkinProps) {
                 </button>
               </div>
             </div>
-            <img
-              src={activeTrack.coverUrl}
+            <CoverArt
+              track={activeTrack}
               alt={activeTrack.artist}
               className="h-24 w-24 rounded-2xl object-cover shadow-xl border border-white/15 shrink-0"
+              iconClassName="h-8 w-8"
             />
           </div>
 
@@ -372,7 +407,12 @@ export function VisionSkin(props: SkinProps) {
                     onClick={() => props.onSelectTrack(t.id)}
                     className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-white/6 transition"
                   >
-                    <img src={t.coverUrl} alt={t.album} className="h-7 w-7 rounded-md object-cover shrink-0" />
+                    <CoverArt
+                      track={t}
+                      alt={t.album}
+                      className="h-7 w-7 rounded-md object-cover shrink-0"
+                      iconClassName="h-3.5 w-3.5"
+                    />
                     <div className="min-w-0">
                       <div className="text-xs text-white/90 truncate">{t.album}</div>
                       <div className="text-[10px] text-white/55">{t.year}</div>
@@ -384,53 +424,62 @@ export function VisionSkin(props: SkinProps) {
           </div>
         </div>
 
-        <div
-          style={{ transform: 'perspective(1100px) rotateY(-14deg)' }}
-          className="hidden lg:flex glass-panel rounded-[28px] p-4 w-[240px] flex-col gap-3 shrink-0"
-        >
-          <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/60">{ui.nowPlaying}</div>
-          <img src={activeTrack.coverUrl} alt={activeTrack.title} className="w-full aspect-square rounded-2xl object-cover shadow-xl" />
-          <div>
-            <div className="text-sm font-bold text-white truncate">{activeTrack.title}</div>
-            <div className="text-xs text-white/65 truncate">{activeTrack.artist}</div>
-          </div>
-          <div>
-            <div className="relative h-1.5 rounded-full bg-white/15 overflow-hidden">
-              <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: accentHex }} />
-              <input
-                type="range"
-                aria-label="Seek spatial now playing"
-                min={0}
-                max={activeTrack.durationSec || 1}
-                step={0.5}
-                value={currentTime}
-                onChange={(e) => props.onSeek(Number(e.target.value))}
-                className="absolute inset-0 w-full opacity-0 cursor-pointer"
-              />
+        {!props.settingsOpen && (
+          <div
+            style={{ transform: 'perspective(1100px) rotateY(-14deg)' }}
+            className="hidden lg:flex glass-panel rounded-[28px] p-4 w-[240px] flex-col gap-3 shrink-0"
+          >
+            <div className="text-[10px] font-semibold uppercase tracking-[0.2em] text-white/60">{ui.nowPlaying}</div>
+            <CoverArt
+              track={activeTrack}
+              alt={activeTrack.title}
+              className="w-full aspect-square rounded-2xl object-cover shadow-xl"
+              iconClassName="h-9 w-9"
+            />
+            <div>
+              <div className="text-sm font-bold text-white truncate">{activeTrack.title}</div>
+              <div className="text-xs text-white/65 truncate">{activeTrack.artist}</div>
             </div>
-            <div className="flex justify-between text-[10px] font-mono-num text-white/55 mt-1">
-              <span>{formatTime(currentTime)}</span>
-              <span>{formatTime(activeTrack.durationSec)}</span>
+            <div>
+              <div className="relative h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div className="h-full rounded-full" style={{ width: `${pct}%`, backgroundColor: accentHex }} />
+                <input
+                  type="range"
+                  aria-label="Seek spatial now playing"
+                  min={0}
+                  max={activeTrack.durationSec || 1}
+                  step={0.5}
+                  value={currentTime}
+                  onChange={(e) => props.onSeek(Number(e.target.value))}
+                  className="absolute inset-0 w-full opacity-0 cursor-pointer"
+                />
+              </div>
+              <div className="flex justify-between text-[10px] font-mono-num text-white/55 mt-1">
+                <span>{formatTime(currentTime)}</span>
+                <span>{formatTime(activeTrack.durationSec)}</span>
+              </div>
+            </div>
+            <div className="flex items-center justify-between text-white/65 pt-1 border-t border-white/10">
+              <PlatformIcon source={settings.activeSource} className="h-4 w-4" />
+              <div className="flex items-center gap-2.5">
+                <button type="button" onClick={props.onToggleLike} aria-label={activeTrack.liked ? 'Unlike track' : 'Like track'}>
+                  <Heart className={`h-4 w-4 ${activeTrack.liked ? 'fill-rose-400 text-rose-400' : ''}`} />
+                </button>
+                <button type="button" onClick={props.onToggleMute} aria-label={settings.muted ? 'Unmute' : 'Mute'}>
+                  {settings.muted || settings.volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
           </div>
-          <div className="flex items-center justify-between text-white/65 pt-1 border-t border-white/10">
-            <PlatformIcon source={settings.activeSource} className="h-4 w-4" />
-            <div className="flex items-center gap-2.5">
-              <button type="button" onClick={props.onToggleLike} aria-label={activeTrack.liked ? 'Unlike track' : 'Like track'}>
-                <Heart className={`h-4 w-4 ${activeTrack.liked ? 'fill-rose-400 text-rose-400' : ''}`} />
-              </button>
-              <button type="button" onClick={props.onToggleMute} aria-label={settings.muted ? 'Unmute' : 'Mute'}>
-                {settings.muted || settings.volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-        </div>
+        )}
       </div>
 
       <div className="flex flex-col items-center gap-2">
         <div className="flex items-center gap-4">
           <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
           <QuickActionCluster
+            queueCount={tracks.length}
+            nextTrackTitle={tracks.length > 1 ? tracks[(props.activeIndex + 1) % tracks.length]?.title : undefined}
             onOpenGrid={props.onOpenGrid}
             onOpenQueue={props.onOpenQueue}
             onOpenSearch={props.onOpenSearch}
@@ -451,6 +500,8 @@ export function VisionSkin(props: SkinProps) {
           onToggleLike={props.onToggleLike}
           onToggleRepeat={props.onToggleRepeat}
           onToggleShuffle={props.onToggleShuffle}
+          smartShuffle={props.smartShuffle}
+          onToggleSmartShuffle={props.onToggleSmartShuffle}
           onToggleLyrics={props.onToggleLyrics}
           onToggleEq={props.onToggleEq}
           onToggleClearDesk={props.onToggleClearDesk}
@@ -479,6 +530,8 @@ export function TileSkin(props: SkinProps) {
       <div className="flex items-center justify-between">
         <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
         <QuickActionCluster
+          queueCount={props.tracks.length}
+          nextTrackTitle={props.tracks.length > 1 ? props.tracks[(props.activeIndex + 1) % props.tracks.length]?.title : undefined}
           onOpenGrid={props.onOpenGrid}
           onOpenQueue={props.onOpenQueue}
           onOpenSearch={props.onOpenSearch}
@@ -489,7 +542,11 @@ export function TileSkin(props: SkinProps) {
       <div className="w-full flex flex-col gap-5">
         <SkinClock settings={settings} clockColorHex={clockColorHex} align="right" compact />
 
-        <div className="self-end glass-panel rounded-[26px] p-3.5 w-[290px] sm:w-[318px] flex flex-col gap-3">
+        <div
+          className={`self-end glass-panel rounded-[26px] p-3.5 w-[290px] sm:w-[318px] flex flex-col gap-3 transition-all duration-300 ${
+            props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">{activeTrack.title}</div>
@@ -518,7 +575,7 @@ export function TileSkin(props: SkinProps) {
           </div>
 
           <div className="relative aspect-square w-full rounded-2xl overflow-hidden shadow-xl">
-            <img src={activeTrack.coverUrl} alt={activeTrack.title} className="h-full w-full object-cover" />
+            <CoverArt track={activeTrack} alt={activeTrack.title} iconClassName="h-10 w-10" />
             <div className="absolute inset-0 bg-black/38 flex items-center justify-center p-5 text-center">
               <p className="text-xl sm:text-2xl font-extrabold uppercase tracking-tight text-white leading-tight drop-shadow-[0_4px_16px_rgba(0,0,0,0.85)]">
                 {activeLyricText ?? activeTrack.title}
@@ -593,6 +650,8 @@ export function ShowcaseSkin(props: SkinProps) {
       <div className="flex items-center justify-between">
         <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
         <QuickActionCluster
+          queueCount={props.tracks.length}
+          nextTrackTitle={props.tracks.length > 1 ? props.tracks[(props.activeIndex + 1) % props.tracks.length]?.title : undefined}
           onOpenGrid={props.onOpenGrid}
           onOpenQueue={props.onOpenQueue}
           onOpenSearch={props.onOpenSearch}
@@ -603,7 +662,11 @@ export function ShowcaseSkin(props: SkinProps) {
       <div className="w-full flex flex-col gap-5">
         <SkinClock settings={settings} clockColorHex={clockColorHex} align="right" compact />
 
-        <div className="self-end flex items-center">
+        <div
+          className={`self-end flex items-center transition-all duration-300 ${
+            props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+          }`}
+        >
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
@@ -619,7 +682,7 @@ export function ShowcaseSkin(props: SkinProps) {
               className="glass-panel rounded-3xl w-[312px] sm:w-[348px] overflow-hidden border"
             >
               <div className="relative h-36 w-full overflow-hidden">
-                <img src={activeTrack.coverUrl} alt={activeTrack.title} className="h-full w-full object-cover" />
+                <CoverArt track={activeTrack} alt={activeTrack.title} iconClassName="h-9 w-9" />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#0d1018] via-black/20 to-transparent" />
               </div>
 
@@ -710,13 +773,13 @@ export function ShowcaseSkin(props: SkinProps) {
                       {settings.muted || settings.volume === 0 ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                     </button>
                   </div>
-                  <span className="text-[10px] font-mono-num text-white/45">{activeTrack.album}</span>
+                  <span className="text-[10px] font-mono-num text-white/45 truncate max-w-[120px]">{activeTrack.album}</span>
                 </div>
               </div>
             </div>
           ) : (
             <div className="glass-panel rounded-r-2xl px-3 py-3 flex items-center gap-2.5">
-              <img src={activeTrack.coverUrl} alt={activeTrack.title} className="h-10 w-10 rounded-lg object-cover" />
+              <CoverArt track={activeTrack} alt={activeTrack.title} className="h-10 w-10 rounded-lg object-cover shrink-0" iconClassName="h-4 w-4" />
               <button
                 type="button"
                 onClick={props.onTogglePlay}
@@ -745,11 +808,16 @@ export function PocketSkin(props: SkinProps) {
       </div>
 
       <div className="flex flex-col items-center gap-2.5">
-        <div className="glass-pill rounded-full px-3.5 py-2 flex items-center gap-2.5 sm:gap-3 w-full max-w-[540px]">
-          <img
-            src={activeTrack.coverUrl}
+        <div
+          className={`glass-pill rounded-full px-3.5 py-2 flex items-center gap-2.5 sm:gap-3 w-full max-w-[540px] transition-all duration-300 ${
+            props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
+          }`}
+        >
+          <CoverArt
+            track={activeTrack}
             alt={activeTrack.title}
             className="h-10 w-10 rounded-full object-cover shrink-0 shadow-lg border border-white/25"
+            iconClassName="h-4 w-4"
           />
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">

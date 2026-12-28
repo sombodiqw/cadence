@@ -1,32 +1,52 @@
 import {
+  Check,
+  ChevronDown,
+  Copy,
   FolderUp,
+  KeyRound,
   Link2,
   ListMusic,
   Loader2,
+  Music2,
   Play,
   Plus,
+  RefreshCw,
   Save,
   Trash2,
+  Unlink,
+  UserCheck,
   X,
 } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { MusicSource, Track, UserPlaylist } from '../types';
+import { useEffect, useRef, useState } from 'react';
+import { IDLE_TRACK, MusicSource, Track, UserPlaylist } from '../types';
 import { deterministicPalette } from '../utils/colorExtract';
 import { formatTime } from '../utils/lrc';
 import { PlatformIcon } from './BrandIcons';
 
-function playlistSourceToIcon(source: UserPlaylist['source']): MusicSource {
-  if (source === 'youtube' || source === 'spotify' || source === 'deezer') return source;
-  if (source === 'file') return 'local';
-  return 'all';
+export interface AccountSummary {
+  id: string;
+  platform: 'spotify' | 'youtube' | 'deezer';
+  handle: string;
+  displayName: string;
+  avatarUrl?: string;
+  lastSyncedAt?: number;
+  autoSync: boolean;
 }
 
 interface Props {
   open: boolean;
+  initialTab?: 'playlists' | 'accounts';
   playlists: UserPlaylist[];
   currentQueue: Track[];
   activeTrack: Track;
   accentHex: string;
+  connectedAccounts: AccountSummary[];
+  syncingAccounts: boolean;
+  onConnectAccount: (platform: 'spotify' | 'youtube' | 'deezer', handle: string) => Promise<void>;
+  onDisconnectAccount: (accountId: string) => void;
+  onSyncAccount: (accountId?: string) => Promise<void>;
+  onToggleAccountAutoSync: (accountId: string) => void;
+  onStartSpotifyOAuth: (clientId: string) => void;
   onCreatePlaylist: (name: string, tracks: Track[], source: UserPlaylist['source'], sourceUrl?: string) => void;
   onDeletePlaylist: (id: string) => void;
   onPlayPlaylist: (playlist: UserPlaylist, startTrackId?: string) => void;
@@ -34,6 +54,23 @@ interface Props {
   onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   onToast: (msg: string) => void;
   onClose: () => void;
+}
+
+function playlistSourceToIcon(source: UserPlaylist['source']): MusicSource {
+  if (source === 'youtube' || source === 'spotify' || source === 'deezer') return source;
+  if (source === 'file') return 'local';
+  return 'all';
+}
+
+function formatSyncTime(ts?: number): string {
+  if (!ts) return 'Not synced yet';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Synced just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `Synced ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `Synced ${hrs}h ago`;
+  return `Synced ${new Date(ts).toLocaleDateString()}`;
 }
 
 function parsePlaylistText(raw: string, filename: string): Track[] {
@@ -67,7 +104,6 @@ function parsePlaylistText(raw: string, filename: string): Track[] {
         lyrics: [],
       });
     } else if (!line.startsWith('#') && !/^https?:\/\//i.test(line) && !/^[a-z]:\\/i.test(line)) {
-      // Plain text or CSV "Artist - Title" or "Title,Artist"
       const commaParts = line.includes(',') && !line.includes(' - ') ? line.split(',') : null;
       const dashParts = line.split(/\s+[-–—]\s+/);
       let artist = 'Imported';
@@ -100,12 +136,46 @@ function parsePlaylistText(raw: string, filename: string): Track[] {
   return parsed.slice(0, 80);
 }
 
+const PLATFORM_FORM_META: Array<{
+  id: 'youtube' | 'deezer' | 'spotify';
+  name: string;
+  description: string;
+  placeholder: string;
+}> = [
+  {
+    id: 'youtube',
+    name: 'YouTube & YouTube Music',
+    description: 'Pulls all public playlists from your channel automatically.',
+    placeholder: '@handle or youtube.com/@username',
+  },
+  {
+    id: 'deezer',
+    name: 'Deezer',
+    description: 'Syncs all your playlists and Loved Tracks automatically.',
+    placeholder: 'Username, profile ID, or deezer.com/profile/…',
+  },
+  {
+    id: 'spotify',
+    name: 'Spotify',
+    description: 'Syncs public playlists from your Spotify profile.',
+    placeholder: 'Username or open.spotify.com/user/…',
+  },
+];
+
 export function PlaylistsModal({
   open,
+  initialTab = 'playlists',
   playlists,
   currentQueue,
   activeTrack,
   accentHex,
+  connectedAccounts,
+  syncingAccounts,
+  onConnectAccount,
+  onDisconnectAccount,
+  onSyncAccount,
+  onToggleAccountAutoSync,
+  onStartSpotifyOAuth,
   onCreatePlaylist,
   onDeletePlaylist,
   onPlayPlaylist,
@@ -114,6 +184,7 @@ export function PlaylistsModal({
   onToast,
   onClose,
 }: Props) {
+  const [tab, setTab] = useState<'playlists' | 'accounts'>(initialTab);
   const [selectedId, setSelectedId] = useState<string | null>(playlists[0]?.id ?? null);
   const [newName, setNewName] = useState('');
   const [importUrl, setImportUrl] = useState('');
@@ -121,9 +192,40 @@ export function PlaylistsModal({
   const [importError, setImportError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  // Connected accounts state
+  const [handles, setHandles] = useState<Record<'youtube' | 'deezer' | 'spotify', string>>({
+    youtube: '',
+    deezer: '',
+    spotify: '',
+  });
+  const [connectingPlatform, setConnectingPlatform] = useState<'youtube' | 'deezer' | 'spotify' | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [oauthOpen, setOauthOpen] = useState(false);
+  const [spotifyClientId, setSpotifyClientId] = useState('');
+  const [copiedRedirect, setCopiedRedirect] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setImportError(null);
+      setAccountError(null);
+    }
+  }, [open, initialTab]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
   if (!open) return null;
 
+  const isIdle = activeTrack.id === IDLE_TRACK.id;
   const selected = playlists.find((p) => p.id === selectedId) ?? playlists[0] ?? null;
+  const redirectUri = typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
 
   const handleImportUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -199,261 +301,598 @@ export function PlaylistsModal({
     e.preventDefault();
     const trimmed = newName.trim();
     if (!trimmed) return;
-    onCreatePlaylist(trimmed, [activeTrack], 'custom');
+    onCreatePlaylist(trimmed, isIdle ? [] : [activeTrack], 'custom');
     setNewName('');
     onToast(`Created playlist "${trimmed}"`);
+  };
+
+  const handleConnectSubmit = async (platform: 'youtube' | 'deezer' | 'spotify', e: React.FormEvent) => {
+    e.preventDefault();
+    const value = handles[platform].trim();
+    if (!value) return;
+    setConnectingPlatform(platform);
+    setAccountError(null);
+    try {
+      await onConnectAccount(platform, value);
+      setHandles((prev) => ({ ...prev, [platform]: '' }));
+    } catch (err) {
+      setAccountError((err as Error).message || `Could not connect ${platform} account`);
+    } finally {
+      setConnectingPlatform(null);
+    }
+  };
+
+  const handleCopyRedirect = async () => {
+    try {
+      await navigator.clipboard.writeText(redirectUri);
+      setCopiedRedirect(true);
+      onToast('Copied Redirect URI');
+      window.setTimeout(() => setCopiedRedirect(false), 1800);
+    } catch {
+      onToast('Copy failed — select the URI manually');
+    }
   };
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Playlists and account playlist importer"
-      className="fixed inset-0 z-50 bg-black/62 backdrop-blur-md flex items-center justify-center p-4"
+      aria-label="Playlists and connected accounts"
+      className="fixed inset-0 z-50 menu-backdrop flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div
-        className="glass-panel rounded-3xl w-full max-w-[840px] max-h-[86vh] flex flex-col overflow-hidden"
+        className="command-surface rounded-3xl w-full max-w-[860px] max-h-[86vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/12">
-          <div className="flex items-center gap-2.5">
-            <ListMusic className="h-4 w-4" style={{ color: accentHex }} />
-            <div>
-              <h2 className="text-sm font-bold text-white">Your Playlists & Account Import</h2>
-              <p className="text-[11px] text-white/60">
-                Create playlists or import straight from YouTube, YouTube Music, Spotify, Deezer, or M3U/CSV
-              </p>
+        {/* Header with 2-tab switch */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-white/[0.08]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className="inline-flex items-center rounded-xl bg-white/[0.05] border border-white/[0.08] p-1"
+              role="tablist"
+              aria-label="Library view"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'playlists'}
+                onClick={() => setTab('playlists')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 transition ${
+                  tab === 'playlists'
+                    ? 'bg-white/12 text-white shadow-sm'
+                    : 'text-white/60 hover:text-white'
+                }`}
+              >
+                <ListMusic className="h-3.5 w-3.5" style={tab === 'playlists' ? { color: accentHex } : undefined} />
+                Playlists
+                <span className="font-mono-num text-[10px] text-white/45">{playlists.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'accounts'}
+                onClick={() => setTab('accounts')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 transition ${
+                  tab === 'accounts'
+                    ? 'bg-white/12 text-white shadow-sm'
+                    : 'text-white/60 hover:text-white'
+                }`}
+              >
+                <UserCheck className="h-3.5 w-3.5" style={tab === 'accounts' ? { color: accentHex } : undefined} />
+                Connected accounts
+                {connectedAccounts.length > 0 && (
+                  <span className="font-mono-num text-[10px] text-white/55">{connectedAccounts.length}</span>
+                )}
+              </button>
             </div>
           </div>
+
           <button
             type="button"
             onClick={onClose}
             aria-label="Close playlists"
-            className="glass-btn h-8 w-8 rounded-full flex items-center justify-center text-white/80"
+            className="h-8 w-8 rounded-full border border-white/10 bg-white/[0.05] hover:bg-white/12 flex items-center justify-center text-white/75 hover:text-white transition"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Account Playlist Importer Bar */}
-        <div className="px-5 py-3.5 bg-white/[0.03] border-b border-white/10 flex flex-col gap-2">
-          <form onSubmit={handleImportUrl} className="flex flex-wrap items-center gap-2">
-            <div className="flex-1 min-w-[240px] flex items-center gap-2 rounded-full bg-white/8 border border-white/16 px-3.5 py-2">
-              <Link2 className="h-3.5 w-3.5 text-white/55 shrink-0" />
-              <input
-                type="url"
-                value={importUrl}
-                onChange={(e) => setImportUrl(e.target.value)}
-                placeholder="Paste Spotify, YouTube / YT Music, or Deezer playlist link…"
-                aria-label="Paste playlist link from Spotify, YouTube, or Deezer"
-                className="flex-1 bg-transparent text-xs text-white placeholder:text-white/50 focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={importing || !importUrl.trim()}
-              style={{ backgroundColor: accentHex, color: '#06131c' }}
-              className="rounded-full px-4 py-2 text-xs font-bold flex items-center gap-1.5 shadow disabled:opacity-50"
-            >
-              {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
-              {importing ? 'Importing…' : 'Import Link'}
-            </button>
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="glass-btn rounded-full px-3.5 py-2 text-xs text-white/90 flex items-center gap-1.5"
-            >
-              <FolderUp className="h-3.5 w-3.5" /> Import M3U / CSV
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".m3u,.m3u8,.txt,.csv"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleImportFile(f);
-                e.target.value = '';
-              }}
-            />
-          </form>
-          {importError && <div className="text-[11px] text-rose-300 px-2">{importError}</div>}
-        </div>
-
-        {/* Two-column body: Playlist shelf (left) + Selected tracks (right) */}
-        <div className="flex-1 grid grid-cols-1 md:grid-cols-[260px_1fr] min-h-0 overflow-hidden">
-          {/* Left shelf */}
-          <div className="border-b md:border-b-0 md:border-r border-white/10 p-4 flex flex-col gap-3 overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => {
-                const name = `My Queue (${new Date().toLocaleDateString()})`;
-                onCreatePlaylist(name, currentQueue, 'custom');
-                onToast(`Saved current queue as "${name}"`);
-              }}
-              className="glass-btn rounded-2xl px-3 py-2 text-xs font-semibold text-white flex items-center justify-center gap-1.5"
-            >
-              <Save className="h-3.5 w-3.5" style={{ color: accentHex }} />
-              Save Current Queue ({currentQueue.length})
-            </button>
-
-            <form onSubmit={handleCreateCustom} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="New playlist name…"
-                aria-label="New playlist name"
-                className="flex-1 min-w-0 rounded-xl bg-white/8 border border-white/14 px-3 py-1.5 text-xs text-white placeholder:text-white/45 focus:outline-none"
-              />
-              <button
-                type="submit"
-                aria-label="Create playlist"
-                className="glass-btn h-8 w-8 rounded-xl flex items-center justify-center text-white shrink-0"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-            </form>
-
-            <div className="flex flex-col gap-1.5">
-              {playlists.length === 0 ? (
-                <div className="text-center text-xs text-white/50 py-6">
-                  No playlists yet. Paste a Spotify/YouTube link above or save your queue!
+        {tab === 'playlists' ? (
+          <>
+            {/* Minimal Import Bar */}
+            <div className="px-5 py-3 bg-white/[0.02] border-b border-white/[0.08] flex flex-col gap-2">
+              <form onSubmit={handleImportUrl} className="flex flex-wrap items-center gap-2">
+                <div className="flex-1 min-w-[240px] flex items-center gap-2 rounded-xl bg-white/[0.05] border border-white/10 focus-within:border-white/25 px-3 py-2 transition">
+                  <Link2 className="h-3.5 w-3.5 text-white/45 shrink-0" />
+                  <input
+                    type="url"
+                    value={importUrl}
+                    onChange={(e) => setImportUrl(e.target.value)}
+                    placeholder="Paste Spotify, YouTube / YT Music, or Deezer playlist URL…"
+                    aria-label="Paste playlist URL"
+                    className="flex-1 bg-transparent text-xs text-white placeholder:text-white/45 focus:outline-none"
+                  />
                 </div>
-              ) : (
-                playlists.map((pl) => {
-                  const active = selected?.id === pl.id;
-                  return (
-                    <div
-                      key={pl.id}
-                      style={active ? { borderColor: accentHex, backgroundColor: `${accentHex}1e` } : undefined}
-                      className="rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-2 flex items-center justify-between gap-2 hover:bg-white/10 transition"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedId(pl.id)}
-                        className="min-w-0 flex-1 text-left flex items-center gap-2.5"
-                      >
-                        <PlatformIcon source={playlistSourceToIcon(pl.source)} className="h-5 w-5 shrink-0" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">{pl.name}</div>
-                          <div className="text-[10px] text-white/55 capitalize">
-                            {pl.source} · {pl.tracks.length} tracks
-                          </div>
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeletePlaylist(pl.id)}
-                        aria-label={`Delete ${pl.name}`}
-                        className="h-7 w-7 rounded-full flex items-center justify-center text-white/45 hover:text-rose-300 hover:bg-rose-500/15 shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  );
-                })
-              )}
+                <button
+                  type="submit"
+                  disabled={importing || !importUrl.trim()}
+                  style={{ backgroundColor: accentHex, color: '#061018' }}
+                  className="rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
+                >
+                  {importing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  {importing ? 'Importing…' : 'Import'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/10 px-3 py-2 text-xs font-medium text-white/85 flex items-center gap-1.5 transition"
+                >
+                  <FolderUp className="h-3.5 w-3.5 text-white/65" /> M3U / CSV
+                </button>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".m3u,.m3u8,.txt,.csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleImportFile(f);
+                    e.target.value = '';
+                  }}
+                />
+              </form>
+              {importError && <div className="text-[11px] text-rose-300 px-1">{importError}</div>}
             </div>
-          </div>
 
-          {/* Right detail panel */}
-          <div className="p-4 flex flex-col gap-3 overflow-y-auto">
-            {!selected ? (
-              <div className="flex-1 flex flex-col items-center justify-center text-center text-xs text-white/55 py-12">
-                <ListMusic className="h-8 w-8 mb-2 opacity-40" />
-                <p className="text-sm font-semibold text-white">Select or import a playlist</p>
-                <p className="mt-1 max-w-sm">
-                  Paste any public Spotify, YouTube, YouTube Music, or Deezer playlist URL above to import all tracks and play them with live music videos.
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
-                  <div className="min-w-0">
-                    <div className="text-base font-bold text-white truncate">{selected.name}</div>
-                    <div className="text-[11px] text-white/60 capitalize">
-                      {selected.source} · {selected.tracks.length} track{selected.tracks.length === 1 ? '' : 's'}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onAddTrackToPlaylist(selected.id, activeTrack);
-                        onToast(`Added "${activeTrack.title}" to ${selected.name}`);
-                      }}
-                      className="glass-btn rounded-full px-3 py-1.5 text-xs text-white/90 flex items-center gap-1"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Add Current Song
-                    </button>
-                    <button
-                      type="button"
-                      disabled={selected.tracks.length === 0}
-                      onClick={() => {
-                        onPlayPlaylist(selected);
-                        onClose();
-                      }}
-                      style={{ backgroundColor: accentHex, color: '#06131c' }}
-                      className="rounded-full px-4 py-1.5 text-xs font-bold flex items-center gap-1.5 shadow disabled:opacity-40"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" /> Play All
-                    </button>
-                  </div>
-                </div>
+            {/* Two-column body: Playlist shelf (left) + Selected tracks (right) */}
+            <div className="flex-1 grid grid-cols-1 md:grid-cols-[260px_1fr] min-h-0 overflow-hidden">
+              {/* Left shelf */}
+              <div className="border-b md:border-b-0 md:border-r border-white/[0.08] p-4 flex flex-col gap-3 overflow-y-auto">
+                <button
+                  type="button"
+                  disabled={currentQueue.length === 0}
+                  onClick={() => {
+                    const name = `Queue (${new Date().toLocaleDateString()})`;
+                    onCreatePlaylist(name, currentQueue, 'custom');
+                    onToast(`Saved current queue as "${name}"`);
+                  }}
+                  className="rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/10 px-3 py-2 text-xs font-medium text-white flex items-center justify-center gap-1.5 transition disabled:opacity-40"
+                >
+                  <Save className="h-3.5 w-3.5" style={{ color: accentHex }} />
+                  Save current queue ({currentQueue.length})
+                </button>
+
+                <form onSubmit={handleCreateCustom} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="New playlist name…"
+                    aria-label="New playlist name"
+                    className="flex-1 min-w-0 rounded-xl bg-white/[0.05] border border-white/10 focus:border-white/25 px-3 py-1.5 text-xs text-white placeholder:text-white/40 focus:outline-none transition"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newName.trim()}
+                    aria-label="Create playlist"
+                    className="h-8 w-8 rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/12 flex items-center justify-center text-white/85 shrink-0 transition disabled:opacity-40"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </form>
 
                 <div className="flex flex-col gap-1">
-                  {selected.tracks.map((t, idx) => (
-                    <div
-                      key={`${t.id}-${idx}`}
-                      className="flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 hover:bg-white/8 transition"
-                    >
+                  {playlists.length === 0 ? (
+                    <div className="text-center text-xs text-white/50 py-8 px-2">
+                      No playlists yet. Paste a link above or{' '}
                       <button
                         type="button"
-                        onClick={() => {
-                          onPlayPlaylist(selected, t.id);
-                          onClose();
-                        }}
-                        className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                        onClick={() => setTab('accounts')}
+                        style={{ color: accentHex }}
+                        className="underline underline-offset-2 hover:brightness-110"
                       >
-                        <span className="w-5 text-[11px] font-mono-num text-white/45 text-right shrink-0">
-                          {idx + 1}
-                        </span>
-                        {t.coverUrl ? (
-                          <img src={t.coverUrl} alt={t.title} className="h-9 w-9 rounded-lg object-cover shrink-0" />
-                        ) : (
-                          <div
-                            style={{ backgroundColor: `${t.accentHex}38` }}
-                            className="h-9 w-9 rounded-lg flex items-center justify-center text-white/75 shrink-0"
-                          >
-                            <ListMusic className="h-4 w-4" />
-                          </div>
-                        )}
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-white truncate">{t.title}</div>
-                          <div className="text-[11px] text-white/60 truncate">{t.artist}</div>
-                        </div>
+                        connect an account
                       </button>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] font-mono-num text-white/50">{formatTime(t.durationSec)}</span>
+                      .
+                    </div>
+                  ) : (
+                    playlists.map((pl) => {
+                      const active = selected?.id === pl.id;
+                      return (
+                        <div
+                          key={pl.id}
+                          style={
+                            active
+                              ? { borderColor: `${accentHex}55`, backgroundColor: 'rgba(255,255,255,0.08)' }
+                              : undefined
+                          }
+                          className={`group rounded-xl border px-2.5 py-2 flex items-center justify-between gap-2 transition ${
+                            active
+                              ? ''
+                              : 'border-transparent hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSelectedId(pl.id)}
+                            className="min-w-0 flex-1 text-left flex items-center gap-2.5"
+                          >
+                            <PlatformIcon source={playlistSourceToIcon(pl.source)} className="h-5 w-5 shrink-0" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-white truncate">{pl.name}</div>
+                              <div className="text-[11px] text-white/50 capitalize">
+                                {pl.source} · <span className="font-mono-num">{pl.tracks.length}</span>
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeletePlaylist(pl.id)}
+                            aria-label={`Delete ${pl.name}`}
+                            className="h-7 w-7 rounded-full flex items-center justify-center text-white/40 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-rose-300 hover:bg-rose-500/15 shrink-0 transition"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* Right detail panel */}
+              <div className="p-4 flex flex-col gap-3 overflow-y-auto">
+                {!selected ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center text-xs text-white/50 py-12 px-4">
+                    <ListMusic className="h-7 w-7 mb-2.5 opacity-35" />
+                    <p className="text-sm font-medium text-white/90">Select or import a playlist</p>
+                    <p className="mt-1 max-w-xs text-white/50">
+                      Connect a personal account to auto-sync your playlists, or paste any public link above.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/[0.08]">
+                      <div className="min-w-0">
+                        <div className="text-base font-semibold text-white truncate">{selected.name}</div>
+                        <div className="text-[11px] text-white/55 capitalize">
+                          {selected.source} · <span className="font-mono-num">{selected.tracks.length}</span>{' '}
+                          {selected.tracks.length === 1 ? 'track' : 'tracks'}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => onRemoveTrackFromPlaylist(selected.id, t.id)}
-                          aria-label={`Remove ${t.title} from playlist`}
-                          className="h-7 w-7 rounded-full flex items-center justify-center text-white/45 hover:text-rose-300 hover:bg-rose-500/15"
+                          disabled={isIdle}
+                          title={isIdle ? 'Play a song first to add it' : `Add "${activeTrack.title}"`}
+                          onClick={() => {
+                            if (isIdle) return;
+                            onAddTrackToPlaylist(selected.id, activeTrack);
+                            onToast(`Added "${activeTrack.title}" to ${selected.name}`);
+                          }}
+                          className="rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/10 px-3 py-1.5 text-xs font-medium text-white/85 flex items-center gap-1 transition disabled:opacity-35 disabled:cursor-not-allowed"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Plus className="h-3.5 w-3.5" /> Add current song
+                        </button>
+                        <button
+                          type="button"
+                          disabled={selected.tracks.length === 0}
+                          onClick={() => {
+                            onPlayPlaylist(selected);
+                            onClose();
+                          }}
+                          style={{ backgroundColor: accentHex, color: '#061018' }}
+                          className="rounded-xl px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition hover:brightness-110 disabled:opacity-40"
+                        >
+                          <Play className="h-3.5 w-3.5 fill-current" /> Play all
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-0.5">
+                      {selected.tracks.length === 0 ? (
+                        <div className="text-center text-xs text-white/45 py-10">
+                          This playlist is empty.
+                        </div>
+                      ) : (
+                        selected.tracks.map((t, idx) => (
+                          <div
+                            key={`${t.id}-${idx}`}
+                            className="group flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 hover:bg-white/[0.06] transition"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onPlayPlaylist(selected, t.id);
+                                onClose();
+                              }}
+                              className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                            >
+                              <span className="w-5 text-[11px] font-mono-num text-white/40 text-right shrink-0">
+                                {idx + 1}
+                              </span>
+                              {t.coverUrl ? (
+                                <img
+                                  src={t.coverUrl}
+                                  alt={t.title}
+                                  className="h-9 w-9 rounded-lg object-cover shrink-0 border border-white/10"
+                                />
+                              ) : (
+                                <div className="h-9 w-9 rounded-lg bg-white/[0.06] border border-white/10 flex items-center justify-center text-white/45 shrink-0">
+                                  <Music2 className="h-4 w-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-white truncate">{t.title}</div>
+                                <div className="text-[11px] text-white/55 truncate">{t.artist}</div>
+                              </div>
+                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[11px] font-mono-num text-white/45">
+                                {formatTime(t.durationSec)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => onRemoveTrackFromPlaylist(selected.id, t.id)}
+                                aria-label={`Remove ${t.title} from playlist`}
+                                className="h-7 w-7 rounded-full flex items-center justify-center text-white/40 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-rose-300 hover:bg-rose-500/15 transition"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </>
+        ) : (
+          /* Connected Accounts Tab */
+          <div className="flex-1 overflow-y-auto p-5 space-y-6">
+            {/* Connected accounts list */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-white/90">Connected accounts</h3>
+                  <p className="text-[11px] text-white/50">
+                    Playlists stay synced in your library and load straight into the queue.
+                  </p>
+                </div>
+                {connectedAccounts.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncingAccounts}
+                    onClick={() => void onSyncAccount()}
+                    className="rounded-xl border border-white/10 bg-white/[0.05] hover:bg-white/10 px-3 py-1.5 text-xs font-medium text-white/85 flex items-center gap-1.5 transition disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${syncingAccounts ? 'animate-spin' : ''}`} />
+                    {syncingAccounts ? 'Syncing…' : 'Sync all'}
+                  </button>
+                )}
+              </div>
+
+              {connectedAccounts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-white/12 bg-white/[0.02] px-4 py-6 text-center text-xs text-white/50">
+                  No accounts connected yet. Link YouTube, Deezer, or Spotify below to sync your playlists automatically.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5">
+                  {connectedAccounts.map((acc) => (
+                    <div
+                      key={acc.id}
+                      className="rounded-2xl border border-white/[0.09] bg-white/[0.03] px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="relative shrink-0">
+                          {acc.avatarUrl ? (
+                            <img
+                              src={acc.avatarUrl}
+                              alt={acc.displayName}
+                              className="h-9 w-9 rounded-full object-cover border border-white/15"
+                            />
+                          ) : (
+                            <PlatformIcon source={acc.platform} className="h-8 w-8" />
+                          )}
+                          {acc.avatarUrl && (
+                            <span className="absolute -bottom-0.5 -right-0.5 rounded-full bg-[#0c0f18] p-0.5">
+                              <PlatformIcon source={acc.platform} className="h-3.5 w-3.5" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">{acc.displayName}</div>
+                          <div className="text-[11px] text-white/50 truncate">
+                            {acc.handle} · {formatSyncTime(acc.lastSyncedAt)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="inline-flex items-center gap-2 text-[11px] text-white/70 cursor-pointer select-none">
+                          <span>Auto-sync on launch</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={acc.autoSync}
+                            onClick={() => onToggleAccountAutoSync(acc.id)}
+                            style={acc.autoSync ? { backgroundColor: accentHex } : undefined}
+                            className={`relative h-5 w-9 rounded-full transition-colors ${
+                              acc.autoSync ? '' : 'bg-white/15'
+                            }`}
+                          >
+                            <span
+                              className={`block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ${
+                                acc.autoSync ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                              }`}
+                            />
+                          </button>
+                        </label>
+
+                        <button
+                          type="button"
+                          disabled={syncingAccounts}
+                          onClick={() => void onSyncAccount(acc.id)}
+                          className="rounded-lg border border-white/10 bg-white/[0.05] hover:bg-white/10 px-2.5 py-1.5 text-[11px] font-medium text-white/85 flex items-center gap-1.5 transition disabled:opacity-50"
+                        >
+                          <RefreshCw className={`h-3 w-3 ${syncingAccounts ? 'animate-spin' : ''}`} />
+                          Sync now
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onDisconnectAccount(acc.id)}
+                          aria-label={`Disconnect ${acc.displayName}`}
+                          className="rounded-lg border border-white/10 bg-white/[0.03] hover:bg-rose-500/15 hover:border-rose-400/30 hover:text-rose-200 px-2.5 py-1.5 text-[11px] font-medium text-white/65 flex items-center gap-1 transition"
+                        >
+                          <Unlink className="h-3 w-3" />
+                          Disconnect
                         </button>
                       </div>
                     </div>
                   ))}
                 </div>
-              </>
-            )}
+              )}
+            </section>
+
+            {/* Connect a new account */}
+            <section className="space-y-3">
+              <div>
+                <h3 className="text-xs font-semibold text-white/90">Add an account</h3>
+                <p className="text-[11px] text-white/50">
+                  Enter your profile handle or URL to pull playlists automatically.
+                </p>
+              </div>
+
+              {accountError && (
+                <div className="rounded-xl border border-rose-400/25 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200">
+                  {accountError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3">
+                {PLATFORM_FORM_META.map((plat) => {
+                  const busy = connectingPlatform === plat.id;
+                  const val = handles[plat.id];
+                  return (
+                    <div
+                      key={plat.id}
+                      className="rounded-2xl border border-white/[0.09] bg-white/[0.03] p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <PlatformIcon source={plat.id} className="h-6 w-6 shrink-0" />
+                          <div>
+                            <div className="text-xs font-semibold text-white">{plat.name}</div>
+                            <div className="text-[11px] text-white/50">{plat.description}</div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <form
+                        onSubmit={(e) => void handleConnectSubmit(plat.id, e)}
+                        className="flex flex-wrap items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={val}
+                          onChange={(e) => setHandles((prev) => ({ ...prev, [plat.id]: e.target.value }))}
+                          placeholder={plat.placeholder}
+                          aria-label={`${plat.name} handle or profile URL`}
+                          className="flex-1 min-w-[220px] rounded-xl bg-white/[0.05] border border-white/10 focus:border-white/25 px-3 py-2 text-xs text-white placeholder:text-white/40 focus:outline-none transition"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy || !val.trim()}
+                          style={{ backgroundColor: accentHex, color: '#061018' }}
+                          className="rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
+                        >
+                          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                          {busy ? 'Connecting…' : 'Connect & sync'}
+                        </button>
+                      </form>
+
+                      {/* Collapsible Spotify OAuth 2.0 PKCE section */}
+                      {plat.id === 'spotify' && (
+                        <div className="pt-2 border-t border-white/[0.07]">
+                          <button
+                            type="button"
+                            aria-expanded={oauthOpen}
+                            onClick={() => setOauthOpen((v) => !v)}
+                            className="w-full flex items-center justify-between text-left text-[11px] font-medium text-white/70 hover:text-white transition"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <KeyRound className="h-3.5 w-3.5 text-white/50" />
+                              Connect private playlists &amp; Liked Songs (Spotify OAuth)
+                            </span>
+                            <ChevronDown
+                              className={`h-3.5 w-3.5 text-white/50 transition-transform ${
+                                oauthOpen ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {oauthOpen && (
+                            <div className="mt-3 space-y-3 rounded-xl bg-black/25 border border-white/[0.07] p-3.5">
+                              <div className="space-y-1">
+                                <div className="text-[11px] text-white/60">
+                                  Add this Redirect URI in your Spotify Developer Dashboard app settings:
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <code className="flex-1 min-w-0 truncate rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5 text-[11px] font-mono-num text-white/85">
+                                    {redirectUri}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleCopyRedirect()}
+                                    className="rounded-lg border border-white/10 bg-white/[0.06] hover:bg-white/12 px-2.5 py-1.5 text-[11px] font-medium text-white/85 flex items-center gap-1 shrink-0 transition"
+                                  >
+                                    {copiedRedirect ? (
+                                      <>
+                                        <Check className="h-3 w-3 text-emerald-400" /> Copied
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy className="h-3 w-3" /> Copy
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={spotifyClientId}
+                                  onChange={(e) => setSpotifyClientId(e.target.value)}
+                                  placeholder="Spotify App Client ID"
+                                  aria-label="Spotify App Client ID"
+                                  className="flex-1 min-w-[200px] rounded-xl bg-white/[0.05] border border-white/10 focus:border-white/25 px-3 py-2 text-xs font-mono-num text-white placeholder:font-sans placeholder:text-white/40 focus:outline-none transition"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={!spotifyClientId.trim()}
+                                  onClick={() => onStartSpotifyOAuth(spotifyClientId.trim())}
+                                  style={{ backgroundColor: '#1db954', color: '#05150a' }}
+                                  className="rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
+                                >
+                                  Authorize Spotify
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

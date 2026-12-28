@@ -4,6 +4,7 @@ import {
   ListMusic,
   MessageSquareQuote,
   Moon,
+  Music2,
   Pause,
   Play,
   Repeat,
@@ -14,6 +15,7 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
+  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -37,6 +39,8 @@ interface Props {
   onToggleLike: () => void;
   onToggleRepeat: () => void;
   onToggleShuffle: () => void;
+  smartShuffle?: boolean;
+  onToggleSmartShuffle?: () => void;
   onToggleLyrics: () => void;
   onToggleEq: () => void;
   onToggleClearDesk: () => void;
@@ -75,6 +79,8 @@ export function ControlsBar({
   onToggleLike,
   onToggleRepeat,
   onToggleShuffle,
+  smartShuffle = false,
+  onToggleSmartShuffle,
   onToggleLyrics,
   onToggleEq,
   onToggleClearDesk,
@@ -95,11 +101,17 @@ export function ControlsBar({
       <div className="glass-pill rounded-3xl sm:rounded-full px-3 sm:px-3.5 py-2 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 w-full max-w-[740px]">
         {/* Mobile-clean top row: mini cover + track info + seek */}
         <div className="flex items-center gap-2.5 flex-1 min-w-0 sm:order-2 sm:px-2 sm:border-l sm:border-r sm:border-white/12">
-          <img
-            src={track.coverUrl}
-            alt={track.title}
-            className="h-8 w-8 rounded-md object-cover shrink-0 shadow"
-          />
+          {track.coverUrl ? (
+            <img
+              src={track.coverUrl}
+              alt={track.title}
+              className="h-8 w-8 rounded-md object-cover shrink-0 shadow"
+            />
+          ) : (
+            <div className="h-8 w-8 rounded-md bg-white/10 flex items-center justify-center shrink-0 text-white/60">
+              <Music2 className="h-4 w-4" />
+            </div>
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-white truncate">{track.title}</span>
@@ -205,6 +217,21 @@ export function ControlsBar({
             >
               {settings.repeatMode === 'one' ? <Repeat1 className="h-3.5 w-3.5" /> : <Repeat className="h-3.5 w-3.5" />}
             </button>
+            {onToggleSmartShuffle && (
+              <button
+                type="button"
+                onClick={onToggleSmartShuffle}
+                aria-label={smartShuffle ? 'Disable Smart Shuffle' : 'Enable Smart Shuffle'}
+                title="Smart Shuffle: auto-queue songs matching your taste"
+                aria-pressed={smartShuffle}
+                style={smartShuffle ? { color: accentHex } : undefined}
+                className={`h-7 w-7 rounded-full hidden sm:flex items-center justify-center transition ${
+                  smartShuffle ? 'bg-white/14' : 'text-white/45 hover:text-white/80'
+                }`}
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {/* Right: Utilities + Volume */}
@@ -339,6 +366,21 @@ export function ControlsBar({
       >
         <Shuffle className="h-4 w-4" />
       </button>
+      {onToggleSmartShuffle && (
+        <button
+          type="button"
+          onClick={onToggleSmartShuffle}
+          aria-label={smartShuffle ? 'Disable Smart Shuffle' : 'Enable Smart Shuffle'}
+          title="Smart Shuffle: auto-queue songs matching your taste"
+          aria-pressed={smartShuffle}
+          style={smartShuffle ? { color: accentHex } : undefined}
+          className={`h-8 w-8 rounded-full flex items-center justify-center transition ${
+            smartShuffle ? 'bg-white/12' : 'text-white/60 hover:text-white'
+          }`}
+        >
+          <Sparkles className="h-4 w-4" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onToggleLike}
@@ -463,16 +505,27 @@ export function ControlsBar({
 
 /** Deduplicated action cluster: 3x3 Quick Grid, Queue drawer, Search, Settings */
 export function QuickActionCluster({
+  queueCount,
+  nextTrackTitle,
   onOpenGrid,
   onOpenQueue,
   onOpenSearch,
   onOpenSettings,
 }: {
+  queueCount?: number;
+  nextTrackTitle?: string;
   onOpenGrid: () => void;
   onOpenQueue: () => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
 }) {
+  const hasQueue = typeof queueCount === 'number' && queueCount > 0;
+  const queueTitle = nextTrackTitle
+    ? `Queue (${queueCount ?? 0}) · Up next: ${nextTrackTitle}`
+    : hasQueue
+      ? `Open queue (${queueCount} ${queueCount === 1 ? 'song' : 'songs'})`
+      : 'Continue Playing queue';
+
   return (
     <div className="flex items-center gap-2">
       <button
@@ -487,11 +540,18 @@ export function QuickActionCluster({
       <button
         type="button"
         onClick={onOpenQueue}
-        aria-label="Open queue"
-        title="Continue Playing queue"
-        className="glass-btn h-8 w-8 rounded-full flex items-center justify-center text-white/85 hover:text-white"
+        aria-label={hasQueue ? `Open queue (${queueCount} tracks)` : 'Open queue'}
+        title={queueTitle}
+        className={`glass-btn h-8 rounded-full flex items-center justify-center text-white/85 hover:text-white transition ${
+          hasQueue ? 'px-2.5 gap-1.5' : 'w-8'
+        }`}
       >
-        <ListMusic className="h-3.5 w-3.5" />
+        <ListMusic className="h-3.5 w-3.5 shrink-0" />
+        {hasQueue && (
+          <span className="text-[11px] font-mono-num font-semibold leading-none text-white/90">
+            {queueCount}
+          </span>
+        )}
       </button>
       <button
         type="button"

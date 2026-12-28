@@ -2,6 +2,7 @@ import {
   CloudDownload,
   Maximize2,
   Minus,
+  Music2,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -9,12 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { CSSProperties, MouseEvent, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AppLanguage, LYRIC_STYLES, LyricLine, LyricStyle, Track } from '../types';
 import { getStrings } from '../utils/i18n';
 import { getActiveLyricIndex, parseLrc } from '../utils/lrc';
 
 export interface InlineStageLyricsProps {
   open?: boolean;
+  settingsOpen?: boolean;
   track: Track;
   currentTime: number;
   style: LyricStyle;
@@ -175,6 +178,7 @@ function getLinePresentation(
 
 export function InlineStageLyrics({
   open = true,
+  settingsOpen = false,
   track,
   currentTime,
   style,
@@ -319,126 +323,19 @@ export function InlineStageLyrics({
   return (
     <section
       aria-label="Live desktop lyrics"
-      className="fixed inset-x-0 top-[148px] sm:top-[168px] bottom-[112px] sm:bottom-[120px] z-[18] pointer-events-none flex flex-col items-center justify-between px-4 sm:px-8"
+      className={`fixed left-0 right-0 top-[22%] sm:top-[25%] bottom-[112px] sm:bottom-[120px] z-[18] pointer-events-none flex flex-col items-center justify-between gap-2 px-4 sm:px-8 transition-[right] duration-500 ease-out ${
+        settingsOpen ? 'md:right-[404px]' : ''
+      }`}
     >
-      {/* Subtle floating mini toolbar */}
-      <div className="flex flex-col items-center gap-1.5 max-w-full">
-        <div className="pointer-events-auto glass-pill rounded-full px-2.5 py-1 flex flex-wrap items-center justify-center gap-1.5 text-[11px] opacity-45 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
-          <button
-            type="button"
-            onClick={handleFetchOnline}
-            disabled={fetching}
-            title="Search synced lyrics online"
-            className="rounded-full px-2 py-1 text-white/90 hover:bg-white/14 flex items-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap"
-          >
-            <CloudDownload className="h-3.5 w-3.5 shrink-0" />
-            <span>{fetching ? 'Searching…' : ui.findLyrics}</span>
-          </button>
-
-          {candidates.length > 1 && (
-            <button
-              type="button"
-              onClick={handleNextCandidate}
-              title={candidates[candidateIdx]?.label ?? 'Switch lyrics version'}
-              aria-label="Switch to another lyrics version"
-              className="rounded-full px-2 py-1 text-white/90 hover:bg-white/14 flex items-center gap-1 transition whitespace-nowrap"
-            >
-              <RefreshCw className="h-3 w-3 shrink-0" />
-              <span>
-                Other ({candidateIdx + 1}/{candidates.length})
-              </span>
-            </button>
-          )}
-
-          <span className="h-3.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={handleCycleStyle}
-            title={`Style: ${currentStyleLabel} (click to cycle)`}
-            aria-label={`Lyric style ${currentStyleLabel}, click to cycle`}
-            className="rounded-full px-2 py-1 text-white/90 hover:bg-white/14 flex items-center gap-1.5 transition whitespace-nowrap"
-          >
-            <Sparkles className="h-3 w-3 shrink-0" style={{ color: accentHex }} />
-            <span className="font-medium">{currentStyleLabel}</span>
-          </button>
-
-          <span className="h-3.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
-
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => onNudgeOffset(-100)}
-              aria-label="Nudge lyrics 100ms earlier"
-              title="Timing -100ms"
-              className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
-            >
-              <Minus className="h-3 w-3" />
-            </button>
-            <span className="font-mono-num text-[11px] min-w-[48px] text-center text-white/90 whitespace-nowrap">
-              {offsetMs >= 0 ? `+${offsetMs}ms` : `${offsetMs}ms`}
-            </span>
-            <button
-              type="button"
-              onClick={() => onNudgeOffset(100)}
-              aria-label="Nudge lyrics 100ms later"
-              title="Timing +100ms"
-              className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
-            >
-              <Plus className="h-3 w-3" />
-            </button>
-            {offsetMs !== 0 && (
-              <button
-                type="button"
-                onClick={onResetOffset}
-                aria-label="Reset lyric timing offset"
-                title="Reset timing"
-                className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/80 shrink-0"
-              >
-                <RotateCcw className="h-3 w-3" />
-              </button>
-            )}
-          </div>
-
-          <span className="h-3.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={onExpandFullscreen}
-            aria-label="Expand lyrics to fullscreen"
-            title="Expand to fullscreen"
-            className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
-          >
-            <Maximize2 className="h-3 w-3" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close live lyrics"
-            title="Close lyrics"
-            className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-
-        {fetchMsg && (
-          <div className="pointer-events-none rounded-full bg-black/55 backdrop-blur-md border border-white/12 px-3 py-0.5 text-[11px] text-white/85 shadow-lg">
-            {fetchMsg}
-          </div>
-        )}
-      </div>
-
       {/* Center kinetic lyric stage */}
       <div
         onContextMenu={handleStageContextMenu}
-        className={`pointer-events-auto relative flex-1 w-full max-w-3xl mx-auto flex flex-col items-center px-3 py-2 overflow-hidden select-none ${
+        className={`pointer-events-auto relative flex-1 min-h-0 w-full max-w-3xl mx-auto flex flex-col items-center px-3 py-2 overflow-hidden select-none ${
           style === 'subtitles' ? 'justify-end pb-3' : 'justify-center gap-3 sm:gap-4'
         }`}
       >
         {track.lyrics.length === 0 ? (
-          <div className="glass-panel rounded-2xl px-6 py-4 text-center max-w-sm">
+          <div className="command-surface rounded-2xl px-6 py-4 text-center max-w-sm">
             <p className="text-sm font-semibold text-white">No synced lyrics yet for this track</p>
             <p className="text-xs text-white/65 mt-1">
               Search LRCLIB to load live synced lyrics right over the stage.
@@ -565,20 +462,139 @@ export function InlineStageLyrics({
         )}
       </div>
 
-      {/* Optional floating square album card on the left above the bottom pill */}
+      {/* Bottom-anchored floating mini toolbar (always clear of the Desktop Clock above) */}
+      <div className="flex flex-col items-center gap-1.5 max-w-full shrink-0">
+        {fetchMsg && (
+          <div className="pointer-events-none command-surface rounded-full px-3 py-0.5 text-[11px] text-white/85">
+            {fetchMsg}
+          </div>
+        )}
+
+        <div className="pointer-events-auto command-surface rounded-full px-2.5 py-1 flex flex-wrap items-center justify-center gap-1.5 text-[11px] opacity-65 hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+          <button
+            type="button"
+            onClick={handleFetchOnline}
+            disabled={fetching}
+            title="Search synced lyrics online"
+            className="rounded-full px-2 py-1 text-white/90 hover:bg-white/14 flex items-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap"
+          >
+            <CloudDownload className="h-3.5 w-3.5 shrink-0" />
+            <span>{fetching ? 'Searching…' : ui.findLyrics}</span>
+          </button>
+
+          {candidates.length > 1 && (
+            <button
+              type="button"
+              onClick={handleNextCandidate}
+              title={candidates[candidateIdx]?.label ?? 'Switch lyrics version'}
+              aria-label="Switch to another lyrics version"
+              className="rounded-full px-2 py-1 text-white/90 hover:bg-white/14 flex items-center gap-1 transition whitespace-nowrap"
+            >
+              <RefreshCw className="h-3 w-3 shrink-0" />
+              <span>
+                Other ({candidateIdx + 1}/{candidates.length})
+              </span>
+            </button>
+          )}
+
+          <span className="h-3.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={handleCycleStyle}
+            title={`Style: ${currentStyleLabel} (click to cycle)`}
+            aria-label={`Lyric style ${currentStyleLabel}, click to cycle`}
+            className="rounded-full px-2 py-1 text-white/90 hover:bg-white/14 flex items-center gap-1.5 transition whitespace-nowrap"
+          >
+            <Sparkles className="h-3 w-3 shrink-0" style={{ color: accentHex }} />
+            <span className="font-medium">{currentStyleLabel}</span>
+          </button>
+
+          <span className="h-3.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onNudgeOffset(-100)}
+              aria-label="Nudge lyrics 100ms earlier"
+              title="Timing -100ms"
+              className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
+            >
+              <Minus className="h-3 w-3" />
+            </button>
+            <span className="font-mono-num text-[11px] min-w-[48px] text-center text-white/90 whitespace-nowrap">
+              {offsetMs >= 0 ? `+${offsetMs}ms` : `${offsetMs}ms`}
+            </span>
+            <button
+              type="button"
+              onClick={() => onNudgeOffset(100)}
+              aria-label="Nudge lyrics 100ms later"
+              title="Timing +100ms"
+              className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
+            >
+              <Plus className="h-3 w-3" />
+            </button>
+            {offsetMs !== 0 && (
+              <button
+                type="button"
+                onClick={onResetOffset}
+                aria-label="Reset lyric timing offset"
+                title="Reset timing"
+                className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/80 shrink-0"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
+          <span className="h-3.5 w-px bg-white/15 shrink-0" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={onExpandFullscreen}
+            aria-label="Expand lyrics to fullscreen"
+            title="Expand to fullscreen"
+            className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
+          >
+            <Maximize2 className="h-3 w-3" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close live lyrics"
+            title="Close lyrics"
+            className="h-6 w-6 rounded-full hover:bg-white/14 flex items-center justify-center text-white/85 shrink-0"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Optional floating square album card on the left above the bottom toolbar */}
       {showAlbum && (
-        <div className="pointer-events-auto hidden md:flex flex-col items-start absolute left-5 sm:left-8 xl:left-[304px] bottom-1 z-10 w-[132px] lg:w-[148px]">
+        <div
+          className={`pointer-events-auto hidden md:flex flex-col items-start absolute left-5 sm:left-8 bottom-12 z-10 w-[132px] lg:w-[148px] ${
+            settingsOpen ? '' : 'xl:left-[304px]'
+          }`}
+        >
           <div
             style={{
               boxShadow: `0 18px 44px rgba(0, 0, 0, 0.62), 0 0 28px ${accentHex}38`,
             }}
             className="relative w-[132px] h-[132px] lg:w-[148px] lg:h-[148px] rounded-2xl overflow-hidden border border-white/20 bg-black/40"
           >
-            <img
-              src={track.coverUrl}
-              alt={`${track.title} album cover`}
-              className="w-full h-full object-cover"
-            />
+            {track.coverUrl ? (
+              <img
+                src={track.coverUrl}
+                alt={`${track.title} album cover`}
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-white/[0.06] text-white/40">
+                <Music2 className="h-10 w-10" />
+              </div>
+            )}
             <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/88 via-black/45 to-transparent px-2.5 pt-6 pb-2">
               <div className="text-[11px] font-bold text-white truncate leading-tight">
                 {track.title}
@@ -591,42 +607,45 @@ export function InlineStageLyrics({
         </div>
       )}
 
-      {/* Viewport-clamped right-click timing nudge context menu */}
-      {contextMenu && (
-        <div
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto fixed z-50 glass-panel rounded-2xl p-2 w-52 flex flex-col gap-1 text-xs shadow-2xl"
-        >
-          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55">
-            Lyrics Timing ({offsetMs >= 0 ? `+${offsetMs}ms` : `${offsetMs}ms`})
-          </div>
-          {[-200, -100, 100, 200].map((delta) => (
+      {/* Viewport-clamped right-click timing nudge context menu (portaled above header/dock) */}
+      {contextMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto fixed z-50 command-surface rounded-2xl p-2 w-52 flex flex-col gap-1 text-xs"
+          >
+            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/55">
+              Lyrics Timing ({offsetMs >= 0 ? `+${offsetMs}ms` : `${offsetMs}ms`})
+            </div>
+            {[-200, -100, 100, 200].map((delta) => (
+              <button
+                key={delta}
+                type="button"
+                onClick={() => {
+                  onNudgeOffset(delta);
+                  setContextMenu(null);
+                }}
+                className="rounded-lg px-2.5 py-1.5 text-left text-white/90 hover:bg-white/14 transition"
+              >
+                {delta < 0 ? `Earlier ${delta}ms` : `Later +${delta}ms`}
+              </button>
+            ))}
             <button
-              key={delta}
               type="button"
               onClick={() => {
-                onNudgeOffset(delta);
+                onResetOffset();
                 setContextMenu(null);
               }}
-              className="rounded-lg px-2.5 py-1.5 text-left text-white/90 hover:bg-white/14 transition"
+              className="rounded-lg px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15 transition"
             >
-              {delta < 0 ? `Earlier ${delta}ms` : `Later +${delta}ms`}
+              Reset Timing
             </button>
-          ))}
-          <button
-            type="button"
-            onClick={() => {
-              onResetOffset();
-              setContextMenu(null);
-            }}
-            className="rounded-lg px-2.5 py-1.5 text-left text-rose-300 hover:bg-rose-500/15 transition"
-          >
-            Reset Timing
-          </button>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </section>
   );
 }

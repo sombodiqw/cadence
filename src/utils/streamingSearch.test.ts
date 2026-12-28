@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { DEMO_TRACKS } from '../data/demoLibrary';
-import { resolveColorChoice } from '../types';
+import { IDLE_TRACK, resolveColorChoice, Track } from '../types';
 import { extractYouTubeVideoId, parseDirectStreamUrl } from './streamingSearch';
 
 describe('streamingSearch & album color resolution', () => {
   it('resolves album-primary, album-secondary, glass-white, and custom hex cleanly', () => {
-    const track = DEMO_TRACKS[0];
+    const track: Track = {
+      ...IDLE_TRACK,
+      id: 'sample-track',
+      title: 'Sample',
+      artist: 'Artist',
+      accentHex: '#f59e0b',
+      secondaryHex: '#fb923c',
+    };
     expect(resolveColorChoice('album-primary', track)).toBe(track.accentHex);
     expect(resolveColorChoice('album-secondary', track)).toBe(track.secondaryHex);
     expect(resolveColorChoice('glass-white', track)).toBe('#f4f7ff');

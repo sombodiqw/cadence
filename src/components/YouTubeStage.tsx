@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, forwardRef } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
 
 declare global {
   interface Window {
@@ -106,11 +106,22 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const readyRef = useRef(false);
+  const [ready, setReady] = useState(false);
   const loadedIdRef = useRef<string | null>(null);
+  const videoIdRef = useRef(videoId);
+  videoIdRef.current = videoId;
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const playbackRateRef = useRef(playbackRate);
+  playbackRateRef.current = playbackRate;
+  const startSecRef = useRef(startSec);
+  startSecRef.current = startSec;
   const callbacksRef = useRef({ onDuration, onEnded, onError });
   callbacksRef.current = { onDuration, onEnded, onError };
 
@@ -147,15 +158,17 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
 
     void loadYouTubeApi().then(() => {
       if (cancelled || !hostRef.current || !window.YT?.Player || playerRef.current) return;
+      const initialId = videoIdRef.current;
+      if (!initialId) return;
       const mount = document.createElement('div');
       mount.style.width = '100%';
       mount.style.height = '100%';
       hostRef.current.innerHTML = '';
       hostRef.current.appendChild(mount);
 
-      loadedIdRef.current = videoId;
+      loadedIdRef.current = initialId;
       playerRef.current = new window.YT.Player(mount, {
-        videoId,
+        videoId: initialId,
         width: '100%',
         height: '100%',
         playerVars: {
@@ -168,23 +181,47 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
           playsinline: 1,
           rel: 0,
           origin: window.location.origin,
+          ...(startSecRef.current > 0 ? { start: Math.floor(startSecRef.current) } : {}),
         },
         events: {
           onReady: (e) => {
             readyRef.current = true;
+            setReady(true);
             const p = e.target;
-            if (modeRef.current === 'wallpaper' || muted) {
+            if (modeRef.current === 'wallpaper' || mutedRef.current) {
               p.mute();
             } else {
               p.unMute();
-              p.setVolume(Math.round(volume * 100));
+              p.setVolume(Math.round(volumeRef.current * 100));
             }
-            const d = p.getDuration();
-            if (Number.isFinite(d) && d > 0) callbacksRef.current.onDuration?.(Math.round(d));
-            if (isPlayingRef.current) {
-              p.playVideo();
+            if (modeRef.current === 'track') {
+              try {
+                p.setPlaybackRate(playbackRateRef.current);
+              } catch {
+                // ignore unsupported rate
+              }
+            }
+            const latestId = videoIdRef.current;
+            if (!latestId) {
+              loadedIdRef.current = null;
+              p.stopVideo();
+              return;
+            }
+            if (loadedIdRef.current !== latestId) {
+              loadedIdRef.current = latestId;
+              if (isPlayingRef.current) {
+                p.loadVideoById({ videoId: latestId, startSeconds: startSecRef.current });
+              } else {
+                p.cueVideoById({ videoId: latestId, startSeconds: startSecRef.current });
+              }
             } else {
-              p.pauseVideo();
+              const d = p.getDuration();
+              if (Number.isFinite(d) && d > 0) callbacksRef.current.onDuration?.(Math.round(d));
+              if (isPlayingRef.current) {
+                p.playVideo();
+              } else {
+                p.pauseVideo();
+              }
             }
           },
           onStateChange: (e) => {
@@ -225,7 +262,7 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
   // Switch video ID when active track or selected wallpaper video changes
   useEffect(() => {
     const p = playerRef.current;
-    if (!readyRef.current || !p) return;
+    if (!ready || !p) return;
     if (!videoId) {
       loadedIdRef.current = null;
       p.stopVideo();
@@ -239,34 +276,34 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
         p.cueVideoById({ videoId, startSeconds: startSec });
       }
     }
-  }, [videoId, isPlaying, startSec]);
+  }, [ready, videoId, isPlaying, startSec]);
 
   // Sync play / pause state
   useEffect(() => {
     const p = playerRef.current;
-    if (!readyRef.current || !p || !videoId) return;
+    if (!ready || !p || !videoId) return;
     if (isPlaying) {
       p.playVideo();
     } else {
       p.pauseVideo();
     }
-  }, [isPlaying, videoId]);
+  }, [ready, isPlaying, videoId]);
 
   // Sync volume, mute & playback speed
   useEffect(() => {
     const p = playerRef.current;
-    if (!readyRef.current || !p) return;
+    if (!ready || !p) return;
     if (mode === 'wallpaper' || muted) {
       p.mute();
     } else {
       p.unMute();
       p.setVolume(Math.round(volume * 100));
     }
-  }, [mode, volume, muted]);
+  }, [ready, mode, volume, muted]);
 
   useEffect(() => {
     const p = playerRef.current;
-    if (!readyRef.current || !p) return;
+    if (!ready || !p) return;
     if (mode === 'track') {
       try {
         p.setPlaybackRate(playbackRate);
@@ -274,7 +311,7 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
         // ignore unsupported rate
       }
     }
-  }, [mode, playbackRate]);
+  }, [ready, mode, playbackRate]);
 
   // Cleanup player on unmount
   useEffect(() => {
@@ -286,15 +323,20 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
       }
       playerRef.current = null;
       readyRef.current = false;
+      loadedIdRef.current = null;
     };
   }, []);
 
-  if (!videoId) return null;
-
   return (
     <div
-      style={{ opacity: videoVisible ? 1 : 0 }}
-      className="pointer-events-none fixed inset-0 z-[1] overflow-hidden transition-opacity duration-700"
+      aria-hidden={!videoId || !videoVisible}
+      className={`pointer-events-none fixed inset-0 z-[1] overflow-hidden transition-opacity duration-700 ${
+        videoId
+          ? videoVisible
+            ? 'opacity-100'
+            : 'opacity-0'
+          : 'opacity-0 pointer-events-none invisible'
+      }`}
     >
       {/* Oversized 16:9 viewport-covering container crops out any YouTube letterbox/chrome */}
       <div
