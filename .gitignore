@@ -2,6 +2,8 @@ node_modules/
 dist/
 release/
 replica/
+android-app/build/
+android-app/*.keystore
 *.tsbuildinfo
 .env
 .env.*

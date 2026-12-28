@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Check, Film, ListMusic, Play, Search, Sparkles, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   EDGE_LIGHT_META,
   EdgeLightStyle,
@@ -45,6 +45,14 @@ export function OnboardingModal({
   onFinish,
 }: Props) {
   const [step, setStep] = useState(0);
+  const wasOpenRef = useRef(open);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setStep(0);
+    }
+    wasOpenRef.current = open;
+  }, [open]);
 
   if (!open) return null;
 
@@ -321,8 +329,7 @@ export function OnboardingModal({
                 ))}
               </div>
               <p className="text-[11px] text-white/55 text-center">
-                Replay this guide anytime from <strong>Settings → Accounts &amp; App</strong> or press{' '}
-                <kbd className="kbd-cap">?</kbd>.
+                This setup only runs once — replay anytime from <strong>Settings → App</strong>.
               </p>
             </div>
           )}

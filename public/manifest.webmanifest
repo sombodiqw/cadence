@@ -1,0 +1,19 @@
+{
+  "name": "Cadence Remote",
+  "short_name": "Cadence",
+  "description": "LAN Remote Control for Cadence Music Player",
+  "start_url": "/?remote=1",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#08090d",
+  "theme_color": "#08090d",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

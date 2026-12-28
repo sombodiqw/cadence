@@ -1,0 +1,354 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  cleanLyricsMetadata,
+  clearStreamCache,
+  fetchAutoLyrics,
+  invalidateCachedStream,
+  proxyMediaRange,
+  resolveYouTubeStreams,
+} from './mediaStream.mjs';
+import {
+  clearProviderAuth,
+  computeSapisidHash,
+  getAuthStatus,
+  readDiskAppState,
+  saveProviderAuth,
+  writeDiskAppState,
+} from './privateAuth.mjs';
+import { isLoopbackRequest, startCadenceServer } from './standalone.mjs';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadence-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  clearStreamCache();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('cleanLyricsMetadata', () => {
+  it('strips official video/audio tags, lyrics tags, Topic suffix, and feat. clauses', () => {
+    const cleaned = cleanLyricsMetadata({
+      artist: 'The Weeknd - Topic',
+      title: 'Blinding Lights (Official Music Video) [Official Audio] (Lyrics) feat. Rosalía',
+    });
+    expect(cleaned).toEqual({
+      artist: 'The Weeknd',
+      title: 'Blinding Lights',
+    });
+  });
+
+  it('splits Artist - Title when artist is generic YouTube', () => {
+    const cleaned = cleanLyricsMetadata({
+      artist: 'YouTube',
+      title: 'Daft Punk - Instant Crush (Official Video) [4K]',
+    });
+    expect(cleaned).toEqual({
+      artist: 'Daft Punk',
+      title: 'Instant Crush',
+    });
+  });
+});
+
+describe('computeSapisidHash', () => {
+  it('computes deterministic SAPISIDHASH SHA-1 digest for YouTube Music origin', () => {
+    const ts = 1710000000;
+    const sapisid = 'test-sapisid-token-123';
+    const origin = 'https://music.youtube.com';
+    const expectedHex = crypto
+      .createHash('sha1')
+      .update(`${ts} ${sapisid} ${origin}`)
+      .digest('hex');
+
+    expect(computeSapisidHash(sapisid, origin, ts)).toBe(`${ts}_${expectedHex}`);
+  });
+});
+
+describe('disk app-state and encrypted private auth store', () => {
+  it('reads empty object when missing and merges patches persistently', () => {
+    const dir = makeTempDir();
+    expect(readDiskAppState(dir)).toEqual({});
+
+    const first = writeDiskAppState(dir, { onboarded: true, theme: 'glass' });
+    expect(first).toEqual({ onboarded: true, theme: 'glass' });
+
+    const second = writeDiskAppState(dir, { volume: 0.75 });
+    expect(second).toEqual({ onboarded: true, theme: 'glass', volume: 0.75 });
+    expect(readDiskAppState(dir)).toEqual({ onboarded: true, theme: 'glass', volume: 0.75 });
+  });
+
+  it('encrypts auth cookies on disk and manages provider status cleanly', () => {
+    const dir = makeTempDir();
+    expect(getAuthStatus(dir)).toEqual({
+      youtube: { connected: false, displayName: null },
+      spotify: { connected: false, displayName: null },
+    });
+
+    saveProviderAuth(dir, 'youtube', {
+      cookieHeader: 'SID=abc; __Secure-3PAPISID=secret-sapisid-value',
+      displayName: 'Alex YT',
+    });
+    saveProviderAuth(dir, 'spotify', {
+      cookieHeader: 'sp_dc=secret-sp-dc-token; sp_key=xyz',
+      displayName: 'Alex SP',
+    });
+
+    // Verify raw file on disk does not contain plaintext cookies
+    const rawFile = fs.readFileSync(path.join(dir, 'auth-store.enc.json'), 'utf8');
+    expect(rawFile).not.toContain('secret-sapisid-value');
+    expect(rawFile).not.toContain('secret-sp-dc-token');
+
+    expect(getAuthStatus(dir)).toEqual({
+      youtube: { connected: true, displayName: 'Alex YT' },
+      spotify: { connected: true, displayName: 'Alex SP' },
+    });
+
+    clearProviderAuth(dir, 'youtube');
+    expect(getAuthStatus(dir)).toEqual({
+      youtube: { connected: false, displayName: null },
+      spotify: { connected: true, displayName: 'Alex SP' },
+    });
+  });
+});
+
+describe('resolveYouTubeStreams & fetchAutoLyrics', () => {
+  it('selects best audio/mp4 and 1080p avc1 video/mp4 and caches the result', async () => {
+    let calls = 0;
+    const mockFetch = async () => {
+      calls += 1;
+      return new Response(
+        JSON.stringify({
+          playabilityStatus: { playableInEmbed: true },
+          videoDetails: {
+            title: 'Midnight City',
+            author: 'M83 - Topic',
+            lengthSeconds: '243',
+            shortDescription: 'Provided to YouTube by Mute',
+          },
+          streamingData: {
+            adaptiveFormats: [
+              { mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128000, url: 'https://cdn.example/audio-128.m4a' },
+              { mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 256000, url: 'https://cdn.example/audio-256.m4a' },
+              { mimeType: 'video/mp4; codecs="avc1.4d401f"', height: 720, bitrate: 1200000, url: 'https://cdn.example/v720.mp4' },
+              { mimeType: 'video/mp4; codecs="avc1.640028"', height: 1080, bitrate: 2400000, url: 'https://cdn.example/v1080.mp4' },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    const first = await resolveYouTubeStreams('dX3k_QDnzHE', { fetchImpl: mockFetch, skipYtDlp: true });
+    expect(first.audioUrl).toBe('https://cdn.example/audio-256.m4a');
+    expect(first.videoUrl).toBe('https://cdn.example/v1080.mp4');
+    expect(first.durationSec).toBe(243);
+    expect(first.playableInEmbed).toBe(true);
+    expect(first.isStaticTrack).toBe(true);
+
+    // Second call hits in-memory cache
+    const second = await resolveYouTubeStreams('dX3k_QDnzHE', { fetchImpl: mockFetch, skipYtDlp: true });
+    expect(second.audioUrl).toBe('https://cdn.example/audio-256.m4a');
+    expect(calls).toBe(1);
+
+    // Invalidating cache forces re-resolution
+    invalidateCachedStream('dX3k_QDnzHE');
+    const third = await resolveYouTubeStreams('dX3k_QDnzHE', { fetchImpl: mockFetch, skipYtDlp: true });
+    expect(third.audioUrl).toBe('https://cdn.example/audio-256.m4a');
+    expect(calls).toBe(2);
+  });
+
+  it('ranks lrclib synced lyrics closest to durationSec and falls back to lyrics.ovh', async () => {
+    const mockLrclibFetch = async (url: string) => {
+      if (url.includes('lrclib.net/api/get')) {
+        return new Response('Not found', { status: 404 });
+      }
+      if (url.includes('lrclib.net/api/search')) {
+        return new Response(
+          JSON.stringify([
+            { id: 1, trackName: 'Song', artistName: 'Artist', duration: 310, syncedLyrics: '[00:01.00] Wrong edit' },
+            { id: 2, trackName: 'Song', artistName: 'Artist', duration: 201, syncedLyrics: '[00:01.00] Exact edit' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const res = await fetchAutoLyrics(
+      { artist: 'Artist - Topic', title: 'Song (Official Video)', durationSec: 200 },
+      { fetchImpl: mockLrclibFetch },
+    );
+    expect(res.syncedLyrics).toBe('[00:01.00] Exact edit');
+    expect(res.candidates.map((c) => c.id)).toEqual([2, 1]);
+
+    const mockOvhFallback = async (url: string) => {
+      if (url.includes('api.lyrics.ovh')) {
+        return new Response(JSON.stringify({ lyrics: 'Plain fallback lyrics' }), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+    const fallback = await fetchAutoLyrics(
+      { artist: 'Indie Artist', title: 'Rare Track', durationSec: 180 },
+      { fetchImpl: mockOvhFallback },
+    );
+    expect(fallback.syncedLyrics).toBeNull();
+    expect(fallback.plainLyrics).toBe('Plain fallback lyrics');
+    expect(fallback.candidates).toEqual([]);
+  });
+});
+
+describe('proxyMediaRange', () => {
+  it('forwards Range headers and streams 206 Partial Content and 200 OK responses', async () => {
+    const payload = Buffer.from('0123456789ABCDEF');
+
+    // Upstream media server supporting HTTP byte ranges
+    const upstream = http.createServer((req, res) => {
+      const range = req.headers.range;
+      if (range && /^bytes=(\d+)-(\d*)$/.test(range)) {
+        const [, startStr, endStr] = /^bytes=(\d+)-(\d*)$/.exec(range)!;
+        const start = Number(startStr);
+        const end = endStr ? Number(endStr) : payload.length - 1;
+        const slice = payload.subarray(start, end + 1);
+        res.statusCode = 206;
+        res.setHeader('Content-Type', 'audio/mp4');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${payload.length}`);
+        res.setHeader('Content-Length', String(slice.length));
+        res.end(slice);
+        return;
+      }
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'audio/mp4');
+      res.setHeader('Content-Length', String(payload.length));
+      res.end(payload);
+    });
+
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamPort = (upstream.address() as { port: number }).port;
+    const upstreamUrl = `http://127.0.0.1:${upstreamPort}/audio.m4a`;
+
+    // Proxy server wrapping proxyMediaRange
+    const proxy = http.createServer((req, res) => {
+      void proxyMediaRange(req, res, upstreamUrl, 'audio/mp4');
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const proxyPort = (proxy.address() as { port: number }).port;
+
+    try {
+      const partialRes = await fetch(`http://127.0.0.1:${proxyPort}/stream`, {
+        headers: { Range: 'bytes=4-9' },
+      });
+      expect(partialRes.status).toBe(206);
+      expect(partialRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(partialRes.headers.get('content-range')).toBe('bytes 4-9/16');
+      expect(partialRes.headers.get('content-length')).toBe('6');
+      expect(partialRes.headers.get('content-type')).toBe('audio/mp4');
+      expect(partialRes.headers.get('cache-control')).toBe('private, max-age=300');
+      expect(await partialRes.text()).toBe('456789');
+
+      const fullRes = await fetch(`http://127.0.0.1:${proxyPort}/stream`);
+      expect(fullRes.status).toBe(200);
+      expect(fullRes.headers.get('accept-ranges')).toBe('bytes');
+      expect(await fullRes.text()).toBe('0123456789ABCDEF');
+    } finally {
+      proxy.close();
+      upstream.close();
+    }
+  });
+});
+
+describe('standalone server new endpoints', () => {
+  it('serves /api/app-state and /api/auth/status using configured stateDir', async () => {
+    const stateDir = makeTempDir();
+    const handle = await startCadenceServer({
+      port: 0,
+      host: '127.0.0.1',
+      stateDir,
+      silent: true,
+    });
+
+    try {
+      const statusRes = await fetch(`${handle.url}/api/auth/status`);
+      expect(statusRes.status).toBe(200);
+      expect(await statusRes.json()).toEqual({
+        youtube: { connected: false, displayName: null },
+        spotify: { connected: false, displayName: null },
+      });
+
+      const postState = await fetch(`${handle.url}/api/app-state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ onboarded: true }),
+      });
+      expect(postState.status).toBe(200);
+      expect(await postState.json()).toEqual({ onboarded: true });
+
+      const getState = await fetch(`${handle.url}/api/app-state`);
+      expect(getState.status).toBe(200);
+      expect(await getState.json()).toEqual({ onboarded: true });
+
+      // Rejects non-JSON Content-Type with 415 to prevent cross-site form CSRF
+      const badContentType = await fetch(`${handle.url}/api/app-state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ onboarded: false }),
+      });
+      expect(badContentType.status).toBe(415);
+
+      const badRemoteCmd = await fetch(`${handle.url}/api/remote/command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ type: 'play' }),
+      });
+      expect(badRemoteCmd.status).toBe(415);
+
+      // Rejects >64KB app-state payload with 413
+      const oversized = await fetch(`${handle.url}/api/app-state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blob: 'x'.repeat(70 * 1024) }),
+      });
+      expect(oversized.status).toBe(413);
+    } finally {
+      await new Promise<void>((resolve) => handle.server.close(() => resolve()));
+    }
+  });
+
+  it('identifies loopback vs non-loopback peers accurately and serves .webmanifest MIME type', async () => {
+    expect(isLoopbackRequest({ socket: { remoteAddress: '127.0.0.1' } })).toBe(true);
+    expect(isLoopbackRequest({ socket: { remoteAddress: '::1' } })).toBe(true);
+    expect(isLoopbackRequest({ socket: { remoteAddress: '::ffff:127.0.0.1' } })).toBe(true);
+    expect(isLoopbackRequest({ socket: { remoteAddress: '192.168.1.42' } })).toBe(false);
+    expect(isLoopbackRequest({ socket: { remoteAddress: '::ffff:10.0.0.5' } })).toBe(false);
+    expect(isLoopbackRequest({ socket: {} })).toBe(false);
+
+    const distDir = makeTempDir();
+    fs.writeFileSync(path.join(distDir, 'manifest.webmanifest'), '{"name":"Cadence"}', 'utf8');
+    const handle = await startCadenceServer({
+      port: 0,
+      host: '127.0.0.1',
+      distDir,
+      stateDir: makeTempDir(),
+      silent: true,
+    });
+    try {
+      const res = await fetch(`${handle.url}/manifest.webmanifest`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get('content-type')).toBe('application/manifest+json; charset=utf-8');
+    } finally {
+      await new Promise<void>((resolve) => handle.server.close(() => resolve()));
+    }
+  });
+});

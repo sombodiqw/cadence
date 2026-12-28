@@ -13,7 +13,12 @@ import { CSSProperties, MouseEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AppLanguage, LYRIC_STYLES, LyricLine, LyricStyle, Track } from '../types';
 import { getStrings } from '../utils/i18n';
-import { getActiveLyricIndex, parseLrc } from '../utils/lrc';
+import { getActiveLyricIndex } from '../utils/lrc';
+import {
+  fetchLyricsCandidates,
+  getCachedLyricsCandidates,
+  LyricsCandidate,
+} from '../utils/lyricsAuto';
 
 export interface InlineStageLyricsProps {
   open?: boolean;
@@ -32,12 +37,6 @@ export interface InlineStageLyricsProps {
   onSeek: (sec: number) => void;
   onExpandFullscreen: () => void;
   onClose: () => void;
-}
-
-interface LrcCandidate {
-  id: number;
-  label: string;
-  lines: LyricLine[];
 }
 
 const LIVE_TEXT_SHADOW =
@@ -197,14 +196,18 @@ export function InlineStageLyrics({
   const ui = getStrings(language);
   const [fetching, setFetching] = useState(false);
   const [fetchMsg, setFetchMsg] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<LrcCandidate[]>([]);
+  const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
+  const autoAttemptedTrackRef = useRef<string | null>(null);
+  const onLoadedRef = useRef(onLoadedExternalLyrics);
+  onLoadedRef.current = onLoadedExternalLyrics;
 
   // Reset candidates, status, and context menu whenever track.id changes
   useEffect(() => {
     fetchAbortRef.current?.abort();
+    autoAttemptedTrackRef.current = null;
     setCandidates([]);
     setCandidateIdx(0);
     setFetchMsg(null);
@@ -212,12 +215,55 @@ export function InlineStageLyrics({
     setFetching(false);
   }, [track.id]);
 
-  // Abort any in-flight LRCLIB request on unmount
+  // Abort any in-flight lyrics request on unmount
   useEffect(() => {
     return () => {
       fetchAbortRef.current?.abort();
     };
   }, []);
+
+  // Hydrate cached alternate candidates if lyrics were already loaded (e.g. from fullscreen overlay)
+  useEffect(() => {
+    if (!open || track.id === '__idle__' || track.lyrics.length === 0 || candidates.length > 0) return;
+    const cached = getCachedLyricsCandidates(track);
+    if (cached && cached.length > 0) {
+      setCandidates(cached);
+      setCandidateIdx(0);
+    }
+  }, [open, track, candidates.length]);
+
+  // Automatically fetch synced lyrics when open and the active track has no lyrics yet
+  useEffect(() => {
+    if (!open || track.id === '__idle__' || track.lyrics.length > 0) return;
+    if (autoAttemptedTrackRef.current === track.id) return;
+    autoAttemptedTrackRef.current = track.id;
+
+    fetchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
+    const targetTrackId = track.id;
+
+    setFetching(true);
+    setFetchMsg(null);
+
+    fetchLyricsCandidates(track, ctrl.signal)
+      .then((valid) => {
+        if (ctrl.signal.aborted) return;
+        if (valid.length > 0) {
+          setCandidates(valid);
+          setCandidateIdx(0);
+          onLoadedRef.current(targetTrackId, valid[0].lines);
+        }
+      })
+      .catch((err) => {
+        if ((err as Error).name !== 'AbortError') {
+          setFetchMsg('Could not reach lyrics server right now');
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setFetching(false);
+      });
+  }, [open, track]);
 
   // Dismiss timing context menu on outside click or Escape (without closing live lyrics on first Escape)
   useEffect(() => {
@@ -253,36 +299,18 @@ export function InlineStageLyrics({
   };
 
   const handleFetchOnline = async () => {
+    if (track.id === '__idle__') return;
     fetchAbortRef.current?.abort();
     const ctrl = new AbortController();
     fetchAbortRef.current = ctrl;
     const targetTrackId = track.id;
+    autoAttemptedTrackRef.current = targetTrackId;
 
     setFetching(true);
     setFetchMsg(null);
     try {
-      const q = new URLSearchParams({ q: `${track.artist} ${track.title}` });
-      const res = await fetch(`https://lrclib.net/api/search?${q.toString()}`, {
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error('Lyrics service error');
-      const rows = (await res.json()) as Array<{
-        id: number;
-        trackName?: string;
-        artistName?: string;
-        albumName?: string;
-        syncedLyrics?: string | null;
-      }>;
+      const valid = await fetchLyricsCandidates(track, ctrl.signal, { force: true });
       if (ctrl.signal.aborted) return;
-
-      const valid: LrcCandidate[] = rows
-        .filter((r) => Boolean(r.syncedLyrics))
-        .map((r) => ({
-          id: r.id,
-          label: `${r.trackName ?? track.title} · ${r.albumName ?? r.artistName ?? ''}`.trim(),
-          lines: parseLrc(r.syncedLyrics!),
-        }))
-        .filter((c) => c.lines.length > 0);
 
       if (valid.length > 0) {
         setCandidates(valid);
@@ -323,7 +351,7 @@ export function InlineStageLyrics({
   return (
     <section
       aria-label="Live desktop lyrics"
-      className={`fixed left-0 right-0 top-[22%] sm:top-[25%] bottom-[112px] sm:bottom-[120px] z-[18] pointer-events-none flex flex-col items-center justify-between gap-2 px-4 sm:px-8 transition-[right] duration-500 ease-out ${
+      className={`fixed left-0 right-0 top-[152px] sm:top-[168px] bottom-[132px] sm:bottom-[142px] z-[18] pointer-events-none flex flex-col items-center justify-between gap-2 px-4 sm:px-8 overflow-x-hidden transition-[right] duration-500 ease-out ${
         settingsOpen ? 'md:right-[404px]' : ''
       }`}
     >
@@ -335,22 +363,32 @@ export function InlineStageLyrics({
         }`}
       >
         {track.lyrics.length === 0 ? (
-          <div className="command-surface rounded-2xl px-6 py-4 text-center max-w-sm">
-            <p className="text-sm font-semibold text-white">No synced lyrics yet for this track</p>
-            <p className="text-xs text-white/65 mt-1">
-              Search LRCLIB to load live synced lyrics right over the stage.
-            </p>
-            <button
-              type="button"
-              onClick={handleFetchOnline}
-              disabled={fetching}
-              style={{ backgroundColor: accentHex, color: '#06131c' }}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold shadow-md transition hover:brightness-110 disabled:opacity-50"
-            >
-              <CloudDownload className="h-3.5 w-3.5" />
-              {fetching ? 'Searching…' : ui.findLyrics}
-            </button>
-          </div>
+          fetching ? (
+            <div className="command-surface rounded-full px-5 py-2.5 flex items-center gap-2.5 text-xs text-white/80">
+              <span
+                style={{ backgroundColor: accentHex, boxShadow: `0 0 10px ${accentHex}aa` }}
+                className="h-2 w-2 rounded-full animate-pulse shrink-0"
+              />
+              <span>Finding synced lyrics…</span>
+            </div>
+          ) : (
+            <div className="command-surface rounded-2xl px-6 py-4 text-center max-w-sm">
+              <p className="text-sm font-semibold text-white">No synced lyrics yet for this track</p>
+              <p className="text-xs text-white/65 mt-1">
+                Search again to load live synced lyrics right over the stage.
+              </p>
+              <button
+                type="button"
+                onClick={handleFetchOnline}
+                disabled={fetching}
+                style={{ backgroundColor: accentHex, color: '#06131c' }}
+                className="mt-3 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold shadow-md transition hover:brightness-110 disabled:opacity-50"
+              >
+                <CloudDownload className="h-3.5 w-3.5" />
+                {ui.findLyrics}
+              </button>
+            </div>
+          )
         ) : (
           <>
             {activeIdx === -1 && track.lyrics[0].timeSec > effectiveTime && (
@@ -573,11 +611,7 @@ export function InlineStageLyrics({
 
       {/* Optional floating square album card on the left above the bottom toolbar */}
       {showAlbum && (
-        <div
-          className={`pointer-events-auto hidden md:flex flex-col items-start absolute left-5 sm:left-8 bottom-12 z-10 w-[132px] lg:w-[148px] ${
-            settingsOpen ? '' : 'xl:left-[304px]'
-          }`}
-        >
+        <div className="pointer-events-auto hidden md:flex flex-col items-start absolute left-6 sm:left-8 bottom-12 z-10 w-[132px] lg:w-[148px]">
           <div
             style={{
               boxShadow: `0 18px 44px rgba(0, 0, 0, 0.62), 0 0 28px ${accentHex}38`,

@@ -134,6 +134,20 @@ function LayoutMiniPreview({ skin, accentHex, active }: { skin: PlayerSkin; acce
           />
         </div>
       );
+    case 'lyric-stage':
+      return (
+        <div className="flex items-center justify-center gap-2 h-12 w-full px-1">
+          <div
+            className="h-8 w-8 rounded-lg border shrink-0"
+            style={{ backgroundColor: soft, borderColor: accent }}
+          />
+          <div className="flex flex-col gap-1 flex-1 max-w-[36px]">
+            <div className="h-1.5 w-full rounded-full" style={{ backgroundColor: accent }} />
+            <div className="h-1 w-4/5 rounded-full bg-white/30" />
+            <div className="h-1 w-3/5 rounded-full bg-white/20" />
+          </div>
+        </div>
+      );
   }
 }
 

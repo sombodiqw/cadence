@@ -1,19 +1,82 @@
 import { AudioMetrics, EQ_FREQUENCIES, FxPreset, SynthSpec, Track } from '../types';
 
-export const FX_PRESETS: Record<
-  FxPreset,
-  { label: string; rate: number; reverb: number; delay: number; stereo8D: boolean; eq: number[] }
-> = {
+export interface FxPresetConfig {
+  label: string;
+  category: 'eq' | 'fx';
+  rate: number;
+  reverb: number;
+  delay: number;
+  stereo8D: boolean;
+  eq: number[];
+}
+
+export const FX_PRESETS: Record<FxPreset, FxPresetConfig> = {
   flat: {
     label: 'Flat',
+    category: 'eq',
     rate: 1.0,
     reverb: 0,
     delay: 0,
     stereo8D: false,
     eq: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   },
+  'bass-boost': {
+    label: 'Bass Boost',
+    category: 'eq',
+    rate: 1.0,
+    reverb: 0,
+    delay: 0,
+    stereo8D: false,
+    eq: [7, 6, 4, 2, 0, 0, 1, 1, 1, 0],
+  },
+  vocal: {
+    label: 'Vocal',
+    category: 'eq',
+    rate: 1.0,
+    reverb: 0,
+    delay: 0,
+    stereo8D: false,
+    eq: [-2, -1, 0, 2, 4, 5, 4, 2, 0, -1],
+  },
+  club: {
+    label: 'Club',
+    category: 'eq',
+    rate: 1.0,
+    reverb: 0.08,
+    delay: 0,
+    stereo8D: false,
+    eq: [6, 5, 3, 1, -1, 0, 2, 3, 4, 3],
+  },
+  acoustic: {
+    label: 'Acoustic',
+    category: 'eq',
+    rate: 1.0,
+    reverb: 0.05,
+    delay: 0,
+    stereo8D: false,
+    eq: [2, 2, 1, 1, 2, 2, 3, 3, 2, 1],
+  },
+  'late-night': {
+    label: 'Late Night',
+    category: 'eq',
+    rate: 1.0,
+    reverb: 0.04,
+    delay: 0,
+    stereo8D: false,
+    eq: [3, 2, 1, 0, -1, -1, -2, -2, -3, -4],
+  },
+  electronic: {
+    label: 'Electronic',
+    category: 'eq',
+    rate: 1.0,
+    reverb: 0,
+    delay: 0,
+    stereo8D: false,
+    eq: [5, 4, 2, 0, -2, 0, 2, 4, 5, 4],
+  },
   nightcore: {
     label: 'Nightcore',
+    category: 'fx',
     rate: 1.24,
     reverb: 0.08,
     delay: 0,
@@ -22,6 +85,7 @@ export const FX_PRESETS: Record<
   },
   'slowed-reverb': {
     label: 'Slowed + Reverb',
+    category: 'fx',
     rate: 0.82,
     reverb: 0.55,
     delay: 0.14,
@@ -30,22 +94,16 @@ export const FX_PRESETS: Record<
   },
   '8d': {
     label: '8D Audio',
+    category: 'fx',
     rate: 1.0,
     reverb: 0.34,
     delay: 0.08,
     stereo8D: true,
     eq: [1, 1, 0, 0, 1, 1, 2, 2, 1, 1],
   },
-  'bass-boost': {
-    label: 'Bass Boost',
-    rate: 1.0,
-    reverb: 0,
-    delay: 0,
-    stereo8D: false,
-    eq: [7, 6, 4, 2, 0, 0, 1, 1, 1, 0],
-  },
   echo: {
     label: 'Echo',
+    category: 'fx',
     rate: 1.0,
     reverb: 0.25,
     delay: 0.38,
@@ -66,12 +124,17 @@ function createImpulseResponse(ctx: AudioContext, duration = 2.2, decay = 2.8): 
   return impulse;
 }
 
+function dbToLinear(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private audioEl: HTMLAudioElement | null = null;
   private mediaSrc: MediaElementAudioSourceNode | null = null;
   private synthBus: GainNode | null = null;
   private hihatBuffer: AudioBuffer | null = null;
+  private preampGain: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private dryGain: GainNode | null = null;
   private wetReverbGain: GainNode | null = null;
@@ -82,6 +145,7 @@ export class AudioEngine {
   private freqBins: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(256));
 
   private activeTrack: Track | null = null;
+  private activeStreamUrl: string | null = null;
   private isPlaying = false;
   private playToken = 0;
   private currentTime = 0;
@@ -98,10 +162,30 @@ export class AudioEngine {
   private volume = 0.78;
   private muted = false;
   private eqBands: number[] = Array(10).fill(0);
+  private eqBypass = false;
+  private preampDb = 0;
 
   private smoothBass = 0;
   private smoothMid = 0;
   private smoothTreble = 0;
+  private externalMetrics: AudioMetrics | null = null;
+  private externalBins: Uint8Array | null = null;
+  private externalUpdatedAt = 0;
+
+  public setExternalTelemetry(metrics: AudioMetrics | null, bins?: number[]) {
+    this.externalMetrics = metrics;
+    this.externalUpdatedAt = metrics ? performance.now() : 0;
+    if (bins && bins.length > 0) {
+      if (!this.externalBins || this.externalBins.length !== bins.length) {
+        this.externalBins = new Uint8Array(bins.length);
+      }
+      for (let i = 0; i < bins.length; i++) {
+        this.externalBins[i] = Math.max(0, Math.min(255, bins[i] || 0));
+      }
+    } else {
+      this.externalBins = null;
+    }
+  }
 
   private onEndedCb: (() => void) | null = null;
   private onDurationCb: ((trackId: string, durationSec: number) => void) | null = null;
@@ -117,6 +201,18 @@ export class AudioEngine {
 
   public setOnError(cb: (message: string) => void) {
     this.onErrorCb = cb;
+  }
+
+  public getAudioElement(): HTMLAudioElement | null {
+    return this.audioEl;
+  }
+
+  public isAudioActive(): boolean {
+    return Boolean(this.isPlaying && (this.activeStreamUrl || this.activeTrack?.synth));
+  }
+
+  public hasLoadedTrack(trackId: string): boolean {
+    return Boolean(this.activeTrack?.id === trackId && (this.activeStreamUrl || this.activeTrack?.synth));
   }
 
   private ensureContext() {
@@ -141,13 +237,19 @@ export class AudioEngine {
     }
     this.hihatBuffer = hatBuf;
 
-    let prev: AudioNode = inputBus;
+    // Preamp stage right before the 10-band EQ filter chain
+    const preampGain = ctx.createGain();
+    preampGain.gain.value = this.eqBypass ? 1 : dbToLinear(this.preampDb);
+    inputBus.connect(preampGain);
+    this.preampGain = preampGain;
+
+    let prev: AudioNode = preampGain;
     this.eqFilters = EQ_FREQUENCIES.map((freq, idx) => {
       const f = ctx.createBiquadFilter();
       f.type = idx === 0 ? 'lowshelf' : idx === EQ_FREQUENCIES.length - 1 ? 'highshelf' : 'peaking';
       f.frequency.value = freq;
       f.Q.value = 1.1;
-      f.gain.value = this.eqBands[idx] ?? 0;
+      f.gain.value = this.eqBypass ? 0 : (this.eqBands[idx] ?? 0);
       prev.connect(f);
       prev = f;
       return f;
@@ -203,58 +305,120 @@ export class AudioEngine {
 
     const audioEl = new Audio();
     audioEl.crossOrigin = 'anonymous';
+    audioEl.preload = 'auto';
     audioEl.addEventListener('loadedmetadata', () => {
-      if (this.activeTrack?.audioUrl && Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
-        this.onDurationCb?.(this.activeTrack.id, Math.round(audioEl.duration));
-        if (this.pendingStartSec > 0 && audioEl.duration > this.pendingStartSec + 2) {
+      if (!this.activeStreamUrl) return;
+      if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
+        if (this.activeTrack) {
+          this.onDurationCb?.(this.activeTrack.id, Math.round(audioEl.duration));
+        }
+        if (this.pendingStartSec > 0 && audioEl.duration > this.pendingStartSec + 1.5) {
           audioEl.currentTime = this.pendingStartSec;
           this.pendingStartSec = 0;
         }
       }
     });
     audioEl.addEventListener('ended', () => {
-      if (this.activeTrack?.audioUrl) {
+      if (this.activeStreamUrl) {
         this.isPlaying = false;
         this.onEndedCb?.();
       }
     });
     audioEl.addEventListener('error', () => {
-      if (this.activeTrack?.audioUrl) {
-        this.isPlaying = false;
-        this.onErrorCb?.(`Could not play audio stream for "${this.activeTrack.title}"`);
-      }
+      if (!this.activeStreamUrl) return;
+      const err = audioEl.error;
+      // Ignore intentional aborts caused by clearing src or rapid track switching
+      if (err?.code === MediaError.MEDIA_ERR_ABORTED) return;
+      this.isPlaying = false;
+      const label = this.activeTrack?.title ? `"${this.activeTrack.title}"` : 'audio stream';
+      const detail =
+        err?.code === MediaError.MEDIA_ERR_NETWORK
+          ? `Network error loading audio for ${label}`
+          : err?.code === MediaError.MEDIA_ERR_DECODE
+            ? `Audio decode error for ${label}`
+            : err?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
+              ? `Unsupported or unavailable audio stream for ${label}`
+              : `Could not play audio stream for ${label}`;
+      this.onErrorCb?.(detail);
     });
     this.audioEl = audioEl;
     this.mediaSrc = ctx.createMediaElementSource(audioEl);
     this.mediaSrc.connect(inputBus);
   }
 
-  public loadTrack(track: Track, startAtSec = 0, autoPlay = false) {
-    this.playToken++;
-    this.stopSynthLoop();
-    // Silence any decaying synth tails immediately when switching tracks
+  private resetAudioElement() {
+    if (!this.audioEl) return;
+    this.audioEl.pause();
+    this.audioEl.removeAttribute('src');
+    this.audioEl.load();
+  }
+
+  private silenceSynthBus() {
     if (this.synthBus && this.ctx) {
       this.synthBus.gain.cancelScheduledValues(this.ctx.currentTime);
       this.synthBus.gain.setValueAtTime(0, this.ctx.currentTime);
       this.synthBus.gain.setTargetAtTime(1, this.ctx.currentTime + 0.02, 0.015);
     }
+  }
+
+  public loadTrack(track: Track, startAtSec = 0, autoPlay = false) {
+    this.playToken++;
+    this.stopSynthLoop();
+    this.silenceSynthBus();
 
     this.activeTrack = track;
-    this.currentTime = Math.min(startAtSec, Math.max(0, track.durationSec - 1));
+    this.activeStreamUrl = track.audioUrl ?? null;
+    this.currentTime =
+      track.durationSec > 0 ? Math.min(startAtSec, Math.max(0, track.durationSec - 1)) : Math.max(0, startAtSec);
     this.pendingStartSec = this.currentTime;
     this.synthStep = Math.floor(this.currentTime * 2);
 
-    if (track.audioUrl) {
+    if (this.activeStreamUrl) {
       this.ensureContext();
       if (this.audioEl) {
+        this.audioEl.crossOrigin = 'anonymous';
+        this.audioEl.preload = 'auto';
         this.audioEl.pause();
-        this.audioEl.src = track.audioUrl;
+        this.audioEl.src = this.activeStreamUrl;
         this.audioEl.playbackRate = this.playbackRate;
         this.audioEl.load();
       }
-    } else if (this.audioEl) {
+    } else {
+      this.resetAudioElement();
+    }
+
+    if (autoPlay) {
+      void this.play();
+    } else {
+      this.isPlaying = false;
+    }
+  }
+
+  public setStreamUrl(url: string, startSec = 0, autoPlay = false) {
+    this.playToken++;
+    this.stopSynthLoop();
+    this.silenceSynthBus();
+
+    const cleanUrl = url.trim();
+    if (!cleanUrl) {
+      this.activeStreamUrl = null;
+      this.isPlaying = false;
+      this.resetAudioElement();
+      return;
+    }
+
+    this.activeStreamUrl = cleanUrl;
+    const clampedStart = Math.max(0, startSec);
+    this.currentTime = clampedStart;
+    this.pendingStartSec = clampedStart;
+
+    this.ensureContext();
+    if (this.audioEl) {
+      this.audioEl.crossOrigin = 'anonymous';
+      this.audioEl.preload = 'auto';
       this.audioEl.pause();
-      this.audioEl.removeAttribute('src');
+      this.audioEl.src = cleanUrl;
+      this.audioEl.playbackRate = this.playbackRate;
       this.audioEl.load();
     }
 
@@ -266,10 +430,11 @@ export class AudioEngine {
   }
 
   public async play(): Promise<boolean> {
-    if (!this.activeTrack) return false;
-    if (!this.activeTrack.audioUrl && !this.activeTrack.synth) {
+    if (!this.activeStreamUrl && !this.activeTrack?.synth) {
       this.isPlaying = false;
-      this.onErrorCb?.(`No playable preview available for "${this.activeTrack.title}"`);
+      if (this.activeTrack) {
+        this.onErrorCb?.(`No playable audio source available for "${this.activeTrack.title}"`);
+      }
       return false;
     }
 
@@ -282,14 +447,21 @@ export class AudioEngine {
         return false;
       }
     }
-    // Guard against pause() or loadTrack() called during async resume()
+    // Guard against pause(), loadTrack(), or setStreamUrl() called during async resume()
     if (token !== this.playToken) return false;
 
     this.isPlaying = true;
     this.lastTickPerf = performance.now();
 
-    if (this.activeTrack.audioUrl && this.audioEl) {
+    if (this.activeStreamUrl && this.audioEl) {
       this.audioEl.playbackRate = this.playbackRate;
+      if (this.pendingStartSec > 0 && this.audioEl.readyState >= 1) {
+        const dur = this.audioEl.duration;
+        if (!Number.isFinite(dur) || dur > this.pendingStartSec + 1.5) {
+          this.audioEl.currentTime = this.pendingStartSec;
+        }
+        this.pendingStartSec = 0;
+      }
       try {
         await this.audioEl.play();
         if (token !== this.playToken) {
@@ -297,10 +469,17 @@ export class AudioEngine {
           return false;
         }
         return true;
-      } catch {
-        if (token === this.playToken) {
-          this.isPlaying = false;
+      } catch (err) {
+        if (token !== this.playToken) return false;
+        const domErr = err as DOMException | undefined;
+        // AbortError occurs if a newer load/pause raced with play()
+        if (domErr?.name === 'AbortError') return false;
+        this.isPlaying = false;
+        if (domErr?.name === 'NotAllowedError') {
           this.onErrorCb?.('Playback blocked by browser — click Play again to start audio');
+        } else {
+          const msg = domErr?.message || 'Network or stream error during playback';
+          this.onErrorCb?.(msg);
         }
         return false;
       }
@@ -324,28 +503,35 @@ export class AudioEngine {
   }
 
   public seek(sec: number) {
-    if (!this.activeTrack) return;
-    const clamped = Math.max(0, Math.min(sec, this.activeTrack.durationSec));
+    const mediaDur =
+      this.activeStreamUrl && this.audioEl && Number.isFinite(this.audioEl.duration) && this.audioEl.duration > 0
+        ? this.audioEl.duration
+        : (this.activeTrack?.durationSec ?? 0);
+    const clamped = mediaDur > 0 ? Math.max(0, Math.min(sec, mediaDur)) : Math.max(0, sec);
     this.currentTime = clamped;
     this.pendingStartSec = clamped;
     this.synthStep = Math.floor(clamped * 2) % 32;
     this.lastTickPerf = performance.now();
-    if (this.activeTrack.audioUrl && this.audioEl && this.audioEl.readyState >= 1) {
+    if (this.activeStreamUrl && this.audioEl && this.audioEl.readyState >= 1) {
       this.audioEl.currentTime = clamped;
+      this.pendingStartSec = 0;
     }
   }
 
   public getCurrentTime(): number {
-    if (!this.activeTrack) return 0;
-    if (this.activeTrack.audioUrl && this.audioEl) {
+    if (this.activeStreamUrl && this.audioEl) {
+      if (this.pendingStartSec > 0 && this.audioEl.readyState < 1) {
+        return this.pendingStartSec;
+      }
       return Number.isFinite(this.audioEl.currentTime) ? this.audioEl.currentTime : this.currentTime;
     }
+    if (!this.activeTrack) return 0;
     if (this.isPlaying) {
       const now = performance.now();
       const dt = ((now - this.lastTickPerf) / 1000) * this.playbackRate;
       this.lastTickPerf = now;
       this.currentTime += dt;
-      if (this.currentTime >= this.activeTrack.durationSec) {
+      if (this.activeTrack.durationSec > 0 && this.currentTime >= this.activeTrack.durationSec) {
         this.currentTime = 0;
         this.pause();
         this.onEndedCb?.();
@@ -362,9 +548,41 @@ export class AudioEngine {
     }
   }
 
+  public setPreamp(db: number) {
+    this.preampDb = Math.max(-12, Math.min(12, db));
+    if (this.preampGain && this.ctx && !this.eqBypass) {
+      this.preampGain.gain.setTargetAtTime(dbToLinear(this.preampDb), this.ctx.currentTime, 0.02);
+    }
+  }
+
+  public setEqBypass(bypass: boolean) {
+    this.eqBypass = bypass;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (bypass) {
+      this.eqFilters.forEach((f) => {
+        f.gain.cancelScheduledValues(now);
+        f.gain.setValueAtTime(0, now);
+      });
+      if (this.preampGain) {
+        this.preampGain.gain.cancelScheduledValues(now);
+        this.preampGain.gain.setValueAtTime(1, now);
+      }
+    } else {
+      this.eqFilters.forEach((f, idx) => {
+        f.gain.cancelScheduledValues(now);
+        f.gain.setValueAtTime(this.eqBands[idx] ?? 0, now);
+      });
+      if (this.preampGain) {
+        this.preampGain.gain.cancelScheduledValues(now);
+        this.preampGain.gain.setValueAtTime(dbToLinear(this.preampDb), now);
+      }
+    }
+  }
+
   public setEqBands(bands: number[]) {
     this.eqBands = bands.slice(0, 10);
-    if (this.ctx) {
+    if (this.ctx && !this.eqBypass) {
       this.eqFilters.forEach((f, idx) => {
         f.gain.setTargetAtTime(this.eqBands[idx] ?? 0, this.ctx!.currentTime, 0.03);
       });
@@ -378,7 +596,7 @@ export class AudioEngine {
     echo: number;
     stereo8D: boolean;
   } {
-    const cfg = FX_PRESETS[preset];
+    const cfg = FX_PRESETS[preset] ?? FX_PRESETS.flat;
     this.setFineFx({
       speed: cfg.rate,
       reverb: cfg.reverb,
@@ -401,7 +619,7 @@ export class AudioEngine {
     if (typeof opts.speed === 'number') {
       this.playbackRate = Math.max(0.65, Math.min(1.45, opts.speed));
       if (this.audioEl) this.audioEl.playbackRate = this.playbackRate;
-      if (this.isPlaying && this.activeTrack && !this.activeTrack.audioUrl) {
+      if (this.isPlaying && this.activeTrack && !this.activeStreamUrl) {
         this.stopSynthLoop();
         this.startSynthLoop();
       }
@@ -423,7 +641,40 @@ export class AudioEngine {
     }
   }
 
+  public getFrequencyData(target?: Uint8Array): Uint8Array {
+    const extFresh = this.externalBins && performance.now() - this.externalUpdatedAt < 800;
+    if (extFresh && this.externalBins) {
+      // Upsample external 64-bin FFT into freqBins for smooth EqPopover visualization
+      const extLen = this.externalBins.length;
+      for (let i = 0; i < this.freqBins.length; i++) {
+        const srcIdx = Math.min(extLen - 1, Math.floor((i / this.freqBins.length) * extLen));
+        this.freqBins[i] = this.externalBins[srcIdx];
+      }
+    } else if (this.isPlaying && this.analyser) {
+      this.analyser.getByteFrequencyData(this.freqBins);
+    } else {
+      for (let i = 0; i < this.freqBins.length; i++) {
+        this.freqBins[i] = Math.floor(this.freqBins[i] * 0.82);
+      }
+    }
+
+    if (target) {
+      const count = Math.min(target.length, this.freqBins.length);
+      for (let i = 0; i < count; i++) {
+        target[i] = this.freqBins[i];
+      }
+      if (target.length > count) {
+        target.fill(0, count);
+      }
+      return target;
+    }
+    return this.freqBins;
+  }
+
   public getMetrics(): AudioMetrics {
+    if (this.externalMetrics && performance.now() - this.externalUpdatedAt < 800) {
+      return this.externalMetrics;
+    }
     if (this.panner && this.ctx && this.ctx.state === 'running') {
       const targetPan = this.stereo8D && this.isPlaying ? Math.sin(performance.now() * 0.0014) * 0.85 : 0;
       this.panner.pan.setTargetAtTime(targetPan, this.ctx.currentTime, 0.05);

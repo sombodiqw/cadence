@@ -13,6 +13,7 @@ declare global {
           events?: {
             onReady?: (e: { target: YTPlayerInstance }) => void;
             onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void;
+            onApiChange?: (e: { target: YTPlayerInstance }) => void;
             onError?: (e: { data: number }) => void;
           };
         },
@@ -36,6 +37,9 @@ export interface YTPlayerInstance {
   setPlaybackRate: (rate: number) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
+  getPlayerState?: () => number;
+  unloadModule?: (moduleName: string) => void;
+  setOption?: (moduleName: string, option: string, value: unknown) => void;
   destroy: () => void;
 }
 
@@ -62,6 +66,7 @@ interface Props {
   onDuration?: (sec: number) => void;
   onEnded?: () => void;
   onError?: (msg: string) => void;
+  onUnavailable?: (code: number) => void;
 }
 
 let ytApiPromise: Promise<void> | null = null;
@@ -85,6 +90,18 @@ function loadYouTubeApi(): Promise<void> {
   return ytApiPromise;
 }
 
+function suppressYouTubeCaptions(p: YTPlayerInstance) {
+  try {
+    p.unloadModule?.('captions');
+    p.unloadModule?.('cc');
+    p.setOption?.('captions', 'track', {});
+  } catch {
+    // ignore if captions module is not loaded
+  }
+}
+
+const FATAL_YT_CODES = new Set([2, 5, 100, 101, 150]);
+
 export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTubeStage(
   {
     videoId,
@@ -100,6 +117,7 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
     onDuration,
     onEnded,
     onError,
+    onUnavailable,
   },
   ref,
 ) {
@@ -107,6 +125,8 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const readyRef = useRef(false);
   const [ready, setReady] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
+  const hasPlayedRef = useRef(false);
   const loadedIdRef = useRef<string | null>(null);
   const videoIdRef = useRef(videoId);
   videoIdRef.current = videoId;
@@ -122,8 +142,14 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
   playbackRateRef.current = playbackRate;
   const startSecRef = useRef(startSec);
   startSecRef.current = startSec;
-  const callbacksRef = useRef({ onDuration, onEnded, onError });
-  callbacksRef.current = { onDuration, onEnded, onError };
+  const callbacksRef = useRef({ onDuration, onEnded, onError, onUnavailable });
+  callbacksRef.current = { onDuration, onEnded, onError, onUnavailable };
+
+  // Reset availability state whenever videoId changes
+  useEffect(() => {
+    setUnavailable(false);
+    hasPlayedRef.current = false;
+  }, [videoId]);
 
   useImperativeHandle(ref, () => ({
     play: () => {
@@ -173,9 +199,11 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
         height: '100%',
         playerVars: {
           autoplay: isPlayingRef.current ? 1 : 0,
+          cc_load_policy: 0,
           controls: 0,
           disablekb: 1,
           fs: 0,
+          hl: 'en',
           iv_load_policy: 3,
           modestbranding: 1,
           playsinline: 1,
@@ -188,6 +216,8 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
             readyRef.current = true;
             setReady(true);
             const p = e.target;
+            suppressYouTubeCaptions(p);
+
             if (modeRef.current === 'wallpaper' || mutedRef.current) {
               p.mute();
             } else {
@@ -209,6 +239,7 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
             }
             if (loadedIdRef.current !== latestId) {
               loadedIdRef.current = latestId;
+              hasPlayedRef.current = false;
               if (isPlayingRef.current) {
                 p.loadVideoById({ videoId: latestId, startSeconds: startSecRef.current });
               } else {
@@ -224,10 +255,16 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
               }
             }
           },
+          onApiChange: (e) => {
+            suppressYouTubeCaptions(e.target);
+          },
           onStateChange: (e) => {
+            suppressYouTubeCaptions(e.target);
             const state = window.YT?.PlayerState;
             if (!state) return;
             if (e.data === state.PLAYING) {
+              hasPlayedRef.current = true;
+              setUnavailable(false);
               const d = e.target.getDuration();
               if (Number.isFinite(d) && d > 0) callbacksRef.current.onDuration?.(Math.round(d));
             } else if (e.data === state.ENDED) {
@@ -240,12 +277,16 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
             }
           },
           onError: (e) => {
-            // Error 101 / 150 = embed disabled by uploader on YouTube
+            // Immediately hide the iframe so YouTube's "This video is unavailable" box never shows
+            if (FATAL_YT_CODES.has(e.data) || e.data > 0) {
+              setUnavailable(true);
+              callbacksRef.current.onUnavailable?.(e.data);
+            }
             if (modeRef.current === 'track') {
               callbacksRef.current.onError?.(
                 e.data === 101 || e.data === 150
-                  ? 'Uploader disabled embed for this video — pick another result or open on YouTube Music'
-                  : 'Could not load YouTube stream — try another track',
+                  ? 'Uploader disabled embed for this video — switching source'
+                  : 'Could not load YouTube stream — switching source',
               );
             }
           },
@@ -259,35 +300,54 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(videoId)]);
 
+  // Watchdog: if video stays unstarted/unavailable for 6.5s while visible & playing, hide and fallback
+  useEffect(() => {
+    if (!videoId || !videoVisible || !isPlaying || unavailable) return;
+    const timer = window.setTimeout(() => {
+      if (hasPlayedRef.current) return;
+      const state = playerRef.current?.getPlayerState?.();
+      const playingState = window.YT?.PlayerState?.PLAYING ?? 1;
+      if (state !== playingState) {
+        setUnavailable(true);
+        callbacksRef.current.onUnavailable?.(150);
+      }
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [videoId, videoVisible, isPlaying, unavailable]);
+
   // Switch video ID when active track or selected wallpaper video changes
   useEffect(() => {
     const p = playerRef.current;
     if (!ready || !p) return;
     if (!videoId) {
       loadedIdRef.current = null;
+      hasPlayedRef.current = false;
       p.stopVideo();
       return;
     }
     if (loadedIdRef.current !== videoId) {
       loadedIdRef.current = videoId;
+      hasPlayedRef.current = false;
+      setUnavailable(false);
       if (isPlaying) {
         p.loadVideoById({ videoId, startSeconds: startSec });
       } else {
         p.cueVideoById({ videoId, startSeconds: startSec });
       }
+      suppressYouTubeCaptions(p);
     }
   }, [ready, videoId, isPlaying, startSec]);
 
   // Sync play / pause state
   useEffect(() => {
     const p = playerRef.current;
-    if (!ready || !p || !videoId) return;
+    if (!ready || !p || !videoId || unavailable) return;
     if (isPlaying) {
       p.playVideo();
     } else {
       p.pauseVideo();
     }
-  }, [ready, isPlaying, videoId]);
+  }, [ready, isPlaying, videoId, unavailable]);
 
   // Sync volume, mute & playback speed
   useEffect(() => {
@@ -327,15 +387,13 @@ export const YouTubeStage = forwardRef<YouTubeStageHandle, Props>(function YouTu
     };
   }, []);
 
+  const showIframe = Boolean(videoId) && videoVisible && !unavailable;
+
   return (
     <div
-      aria-hidden={!videoId || !videoVisible}
+      aria-hidden={!showIframe}
       className={`pointer-events-none fixed inset-0 z-[1] overflow-hidden transition-opacity duration-700 ${
-        videoId
-          ? videoVisible
-            ? 'opacity-100'
-            : 'opacity-0'
-          : 'opacity-0 pointer-events-none invisible'
+        showIframe ? 'opacity-100' : 'opacity-0 pointer-events-none invisible'
       }`}
     >
       {/* Oversized 16:9 viewport-covering container crops out any YouTube letterbox/chrome */}

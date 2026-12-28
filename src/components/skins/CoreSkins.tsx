@@ -1,5 +1,5 @@
 import { ChevronLeft, ChevronRight, Music2 } from 'lucide-react';
-import { MusicSource, PlayerSettings, SKIN_META, Track } from '../../types';
+import { LyricLine, LyricStyle, MusicSource, PlayerSettings, SKIN_META, Track } from '../../types';
 import { getStrings } from '../../utils/i18n';
 import { formatTime } from '../../utils/lrc';
 import { ControlsBar, QuickActionCluster } from '../ControlsBar';
@@ -46,6 +46,13 @@ export interface SkinProps {
   onToggleSmartShuffle?: () => void;
   onRefreshSmartQueue?: () => void;
   onRemoveTrack?: (id: string) => void;
+  lyricOffsetMs?: number;
+  lyricsColorHex?: string;
+  onChangeLyricsStyle?: (style: LyricStyle) => void;
+  onNudgeLyricOffset?: (deltaMs: number) => void;
+  onResetLyricOffset?: () => void;
+  onLoadedExternalLyrics?: (trackId: string, lines: LyricLine[]) => void;
+  onExpandFullscreenLyrics?: () => void;
 }
 
 export function CoverArt({
@@ -139,6 +146,58 @@ export function SkinClock({
   );
 }
 
+/** Shared compact bottom transport dock shown when inline lyrics replace a skin's custom chrome */
+export function LyricsBottomDock(props: SkinProps) {
+  const { tracks, activeTrack, activeIndex, currentTime, settings, accentHex } = props;
+  return (
+    <div className="flex flex-col items-center gap-2 shrink-0 relative z-20">
+      <div className="w-full max-w-[740px] flex items-center justify-between px-2">
+        <SkinDots
+          activeSkin={settings.skin}
+          accentHex={accentHex}
+          onSelectSkinIndex={props.onSelectSkinIndex}
+        />
+        <QuickActionCluster
+          queueCount={tracks.length}
+          nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
+          onOpenGrid={props.onOpenGrid}
+          onOpenQueue={props.onOpenQueue}
+          onOpenSearch={props.onOpenSearch}
+          onOpenSettings={props.onOpenSettings}
+        />
+      </div>
+      <ControlsBar
+        track={activeTrack}
+        isPlaying={props.isPlaying}
+        currentTime={currentTime}
+        settings={settings}
+        accentHex={accentHex}
+        variant="full-pill"
+        onTogglePlay={props.onTogglePlay}
+        onPrev={props.onPrev}
+        onNext={props.onNext}
+        onSeek={props.onSeek}
+        onToggleLike={props.onToggleLike}
+        onToggleRepeat={props.onToggleRepeat}
+        onToggleShuffle={props.onToggleShuffle}
+        smartShuffle={props.smartShuffle}
+        onToggleSmartShuffle={props.onToggleSmartShuffle}
+        onToggleLyrics={props.onToggleLyrics}
+        onToggleEq={props.onToggleEq}
+        onToggleClearDesk={props.onToggleClearDesk}
+        onChangeVolume={props.onChangeVolume}
+        onToggleMute={props.onToggleMute}
+        sourceMenuOpen={props.sourceMenuOpen}
+        onToggleSourceMenu={props.onToggleSourceMenu}
+        onSelectSource={props.onSelectSource}
+        onCloseSourceMenu={props.onCloseSourceMenu}
+        onOpenSearch={props.onOpenSearch}
+        onOpenSettings={props.onOpenSettings}
+      />
+    </div>
+  );
+}
+
 export function getVisibleOffsets(len: number, maxRadius: number): number[] {
   if (len <= 1 || maxRadius <= 0) return [0];
   if (len === 2) return [0, 1];
@@ -168,13 +227,18 @@ export function AlbumsSkin(props: SkinProps) {
   return (
     <div className="relative z-10 h-full w-full flex flex-col justify-between px-4 sm:px-9 pt-14 sm:pt-12 pb-5">
       <div className="w-full">
-        <SkinClock settings={settings} clockColorHex={clockColorHex} />
+        <SkinClock settings={settings} clockColorHex={clockColorHex} compact={props.inlineLyricsActive} />
       </div>
 
       {/* Middle stage: Left floating queue + Center 3D Cover Flow */}
       <div className="relative flex-1 flex items-center justify-center my-1 min-h-0">
         {!props.settingsOpen && (
-          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+          <div
+            aria-hidden={props.inlineLyricsActive || undefined}
+            className={`hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20 transition-all duration-300 ${
+              props.inlineLyricsActive ? 'opacity-0 pointer-events-none select-none' : 'opacity-100'
+            }`}
+          >
             <QueueSidebar
               tracks={tracks}
               activeId={activeTrack.id}
@@ -197,8 +261,9 @@ export function AlbumsSkin(props: SkinProps) {
         )}
 
         <div
+          aria-hidden={props.inlineLyricsActive || undefined}
           className={`relative flex items-center justify-center w-full max-w-[780px] h-[250px] sm:h-[315px] overflow-visible transition-all duration-300 ${
-            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none select-none' : 'opacity-100 scale-100'
           }`}
           style={{ perspective: '1200px' }}
         >
@@ -319,12 +384,17 @@ export function ArcSkin(props: SkinProps) {
   return (
     <div className="relative z-10 h-full w-full flex flex-col justify-between px-4 sm:px-9 pt-14 sm:pt-12 pb-5">
       <div className="w-full">
-        <SkinClock settings={settings} clockColorHex={clockColorHex} />
+        <SkinClock settings={settings} clockColorHex={clockColorHex} compact={props.inlineLyricsActive} />
       </div>
 
-      <div className="relative flex-1 flex flex-col items-center justify-end pb-2">
+      <div className="relative flex-1 flex flex-col items-center justify-end pb-2 min-h-0">
         {!props.settingsOpen && (
-          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+          <div
+            aria-hidden={props.inlineLyricsActive || undefined}
+            className={`hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20 transition-all duration-300 ${
+              props.inlineLyricsActive ? 'opacity-0 pointer-events-none select-none' : 'opacity-100'
+            }`}
+          >
             <QueueSidebar
               tracks={tracks}
               activeId={activeTrack.id}
@@ -347,41 +417,44 @@ export function ArcSkin(props: SkinProps) {
         )}
 
         <div
-          className={`relative flex items-end justify-center gap-2.5 sm:gap-4 mb-2 transition-all duration-300 ${
-            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+          aria-hidden={props.inlineLyricsActive || undefined}
+          className={`flex flex-col items-center w-full transition-all duration-300 ${
+            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none select-none' : 'opacity-100 scale-100'
           }`}
-          style={{ perspective: '1000px' }}
         >
-          {offsets.map((offset) => {
-            const t = getTrackAt(offset);
-            const abs = Math.abs(offset);
-            const isCenter = offset === 0;
-            return (
-              <button
-                key={`${offset}-${t.id}`}
-                type="button"
-                onClick={() => (isCenter ? props.onTogglePlay() : props.onSelectTrack(t.id))}
-                title={`${t.title} — ${t.artist}`}
-                style={{
-                  transform: `translateY(${abs * 14}px) rotateY(${offset * -16}deg) scale(${isCenter ? 1.05 : 0.86 - abs * 0.05})`,
-                  borderColor: isCenter ? `${accentHex}99` : 'rgba(255,255,255,0.14)',
-                }}
-                className={`rounded-2xl overflow-hidden border shadow-2xl transition-all duration-400 shrink-0 ${
-                  isCenter
-                    ? 'w-36 h-36 sm:w-44 sm:h-44 z-10'
-                    : abs === 1
-                      ? 'w-20 h-20 sm:w-30 sm:h-30 opacity-78 hover:opacity-100'
-                      : 'hidden sm:block w-24 h-24 opacity-65 hover:opacity-100'
-                }`}
-              >
-                <CoverArt track={t} alt={t.title} />
-              </button>
-            );
-          })}
-        </div>
+          <div
+            className="relative flex items-end justify-center gap-2.5 sm:gap-4 mb-2"
+            style={{ perspective: '1000px' }}
+          >
+            {offsets.map((offset) => {
+              const t = getTrackAt(offset);
+              const abs = Math.abs(offset);
+              const isCenter = offset === 0;
+              return (
+                <button
+                  key={`${offset}-${t.id}`}
+                  type="button"
+                  onClick={() => (isCenter ? props.onTogglePlay() : props.onSelectTrack(t.id))}
+                  title={`${t.title} — ${t.artist}`}
+                  style={{
+                    transform: `translateY(${abs * 14}px) rotateY(${offset * -16}deg) scale(${isCenter ? 1.05 : 0.86 - abs * 0.05})`,
+                    borderColor: isCenter ? `${accentHex}99` : 'rgba(255,255,255,0.14)',
+                  }}
+                  className={`rounded-2xl overflow-hidden border shadow-2xl transition-all duration-400 shrink-0 ${
+                    isCenter
+                      ? 'w-36 h-36 sm:w-44 sm:h-44 z-10'
+                      : abs === 1
+                        ? 'w-20 h-20 sm:w-30 sm:h-30 opacity-78 hover:opacity-100'
+                        : 'hidden sm:block w-24 h-24 opacity-65 hover:opacity-100'
+                  }`}
+                >
+                  <CoverArt track={t} alt={t.title} />
+                </button>
+              );
+            })}
+          </div>
 
-        <div className="relative w-full max-w-[580px] flex flex-col items-center">
-          <div className="relative w-full h-14">
+          <div className="relative w-full max-w-[580px] h-14">
             <svg viewBox="0 0 560 64" className="w-full h-full overflow-visible">
               <path d="M 24 44 Q 280 4 536 44" fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth="4" strokeLinecap="round" />
               <path
@@ -408,26 +481,27 @@ export function ArcSkin(props: SkinProps) {
             <span className="absolute left-3 bottom-0 text-[11px] font-mono-num text-white/70">{formatTime(currentTime)}</span>
             <span className="absolute right-3 bottom-0 text-[11px] font-mono-num text-white/70">{formatTime(activeTrack.durationSec)}</span>
           </div>
+        </div>
+      </div>
 
-          <div className="w-full flex items-center justify-between gap-2 px-2 mt-1">
-            <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
+      <div className="flex flex-col items-center gap-2 shrink-0 relative z-20">
+        <div className="w-full max-w-[580px] flex items-center justify-between gap-2 px-2">
+          <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
+          {!props.inlineLyricsActive && (
             <div className="text-center min-w-0 px-1">
               <div className="text-sm sm:text-lg font-bold text-white leading-tight truncate">{activeTrack.title}</div>
               <div className="text-xs text-white/65 truncate">{activeTrack.artist} · {activeTrack.album}</div>
             </div>
-            <QuickActionCluster
-              queueCount={tracks.length}
-              nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
-              onOpenGrid={props.onOpenGrid}
-              onOpenQueue={props.onOpenQueue}
-              onOpenSearch={props.onOpenSearch}
-              onOpenSettings={props.onOpenSettings}
-            />
-          </div>
+          )}
+          <QuickActionCluster
+            queueCount={tracks.length}
+            nextTrackTitle={tracks.length > 1 ? tracks[(activeIndex + 1) % tracks.length]?.title : undefined}
+            onOpenGrid={props.onOpenGrid}
+            onOpenQueue={props.onOpenQueue}
+            onOpenSearch={props.onOpenSearch}
+            onOpenSettings={props.onOpenSettings}
+          />
         </div>
-      </div>
-
-      <div className="flex justify-center">
         <ControlsBar
           track={activeTrack}
           isPlaying={props.isPlaying}
@@ -474,15 +548,25 @@ export function PearlSkin(props: SkinProps) {
     <div className="relative z-10 h-full w-full flex flex-col justify-between px-4 sm:px-9 pt-14 sm:pt-12 pb-5">
       <div className="flex flex-col items-center gap-1.5 w-full">
         <SkinClock settings={settings} clockColorHex={clockColorHex} compact />
-        <div className="text-center">
+        <div
+          aria-hidden={props.inlineLyricsActive || undefined}
+          className={`text-center transition-all duration-300 ${
+            props.inlineLyricsActive ? 'opacity-0 pointer-events-none select-none' : 'opacity-100'
+          }`}
+        >
           <h1 className="text-lg sm:text-xl font-semibold text-white tracking-tight">{activeTrack.title}</h1>
           <p className="text-xs sm:text-sm text-white/65">{activeTrack.artist}</p>
         </div>
       </div>
 
-      <div className="relative flex-1 flex items-center justify-center">
+      <div className="relative flex-1 flex items-center justify-center min-h-0">
         {!props.settingsOpen && (
-          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+          <div
+            aria-hidden={props.inlineLyricsActive || undefined}
+            className={`hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20 transition-all duration-300 ${
+              props.inlineLyricsActive ? 'opacity-0 pointer-events-none select-none' : 'opacity-100'
+            }`}
+          >
             <QueueSidebar
               tracks={tracks}
               activeId={activeTrack.id}
@@ -505,8 +589,9 @@ export function PearlSkin(props: SkinProps) {
         )}
 
         <div
+          aria-hidden={props.inlineLyricsActive || undefined}
           className={`flex items-center justify-center gap-2.5 sm:gap-3.5 max-w-full overflow-hidden px-2 transition-all duration-300 ${
-            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none select-none' : 'opacity-100 scale-100'
           }`}
         >
           {offsets.map((offset) => {
@@ -538,7 +623,7 @@ export function PearlSkin(props: SkinProps) {
         </div>
       </div>
 
-      <div className="flex flex-col items-center gap-2.5 w-full max-w-[580px] mx-auto">
+      <div className={`flex flex-col items-center w-full max-w-[580px] mx-auto shrink-0 relative z-20 ${props.inlineLyricsActive ? 'gap-1.5' : 'gap-2.5'}`}>
         <div className="w-full flex items-center justify-between">
           <SkinDots activeSkin={settings.skin} accentHex={accentHex} onSelectSkinIndex={props.onSelectSkinIndex} />
           <QuickActionCluster
@@ -618,7 +703,12 @@ export function DialSkin(props: SkinProps) {
 
       <div className="relative flex-1 flex items-center justify-center min-h-0">
         {!props.settingsOpen && (
-          <div className="hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20">
+          <div
+            aria-hidden={props.inlineLyricsActive || undefined}
+            className={`hidden 2xl:block absolute left-0 top-1/2 -translate-y-1/2 z-20 transition-all duration-300 ${
+              props.inlineLyricsActive ? 'opacity-0 pointer-events-none select-none' : 'opacity-100'
+            }`}
+          >
             <QueueSidebar
               tracks={tracks}
               activeId={activeTrack.id}
@@ -641,8 +731,9 @@ export function DialSkin(props: SkinProps) {
         )}
 
         <div
+          aria-hidden={props.inlineLyricsActive || undefined}
           className={`relative flex items-center justify-center transition-all duration-300 ${
-            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none' : 'opacity-100 scale-100'
+            props.inlineLyricsActive ? 'opacity-0 scale-95 pointer-events-none select-none' : 'opacity-100 scale-100'
           }`}
         >
           <div className="flex flex-col items-center gap-3">
@@ -799,16 +890,15 @@ export function StudioSkin(props: SkinProps) {
       </div>
 
       <div
+        aria-hidden={props.inlineLyricsActive || undefined}
         className={`flex-1 grid grid-cols-1 ${
           props.settingsOpen ? '' : 'lg:grid-cols-[1fr_320px]'
-        } gap-6 items-center max-w-[1220px] w-full mx-auto min-h-0`}
+        } gap-6 items-center max-w-[1220px] w-full mx-auto min-h-0 transition-all duration-300 ${
+          props.inlineLyricsActive ? 'opacity-0 pointer-events-none select-none' : 'opacity-100'
+        }`}
       >
         <div className="flex flex-col items-center gap-3.5">
-          <div
-            className={`flex items-center justify-center gap-3 transition-all duration-300 ${
-              props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
-            }`}
-          >
+          <div className="flex items-center justify-center gap-3">
             {offsets.map((offset) => {
               const t = getTrackAt(offset);
               const abs = Math.abs(offset);
@@ -902,11 +992,7 @@ export function StudioSkin(props: SkinProps) {
         </div>
 
         {!props.settingsOpen && (
-          <div
-            className={`hidden lg:block transition-all duration-300 ${
-              props.inlineLyricsActive ? 'opacity-15 pointer-events-none' : 'opacity-100'
-            }`}
-          >
+          <div className="hidden lg:block">
             <QueueSidebar
               tracks={tracks}
               activeId={activeTrack.id}
@@ -929,23 +1015,27 @@ export function StudioSkin(props: SkinProps) {
         )}
       </div>
 
-      <div className="flex items-center justify-center gap-3 text-[11px] text-white/55">
-        <button
-          type="button"
-          onClick={() => props.onSelectSkinIndex((4 - 1 + SKIN_META.length) % SKIN_META.length)}
-          className="hover:text-white flex items-center gap-1"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" /> Dial
-        </button>
-        <span>Studio · Control Room</span>
-        <button
-          type="button"
-          onClick={() => props.onSelectSkinIndex((4 + 1) % SKIN_META.length)}
-          className="hover:text-white flex items-center gap-1"
-        >
-          Spotlight <ChevronRight className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      {props.inlineLyricsActive ? (
+        <LyricsBottomDock {...props} />
+      ) : (
+        <div className="flex items-center justify-center gap-3 text-[11px] text-white/55">
+          <button
+            type="button"
+            onClick={() => props.onSelectSkinIndex((4 - 1 + SKIN_META.length) % SKIN_META.length)}
+            className="hover:text-white flex items-center gap-1"
+          >
+            <ChevronLeft className="h-3.5 w-3.5" /> Dial
+          </button>
+          <span>Studio · Control Room</span>
+          <button
+            type="button"
+            onClick={() => props.onSelectSkinIndex((4 + 1) % SKIN_META.length)}
+            className="hover:text-white flex items-center gap-1"
+          >
+            Spotlight <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

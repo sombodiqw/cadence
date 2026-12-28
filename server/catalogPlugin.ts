@@ -1,4 +1,21 @@
+import os from 'node:os';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin } from 'vite';
+import {
+  fetchAutoLyrics,
+  invalidateCachedStream,
+  proxyMediaRange,
+  resolveFallbackPreviewAudio,
+  resolveYouTubeStreams,
+  searchMultiSourceVideos,
+} from './mediaStream.mjs';
+import {
+  getAuthStatus,
+  readDiskAppState,
+  resolveStateDir,
+  syncPrivatePlaylists,
+  writeDiskAppState,
+} from './privateAuth.mjs';
 
 interface UnifiedTrackResult {
   id: string;
@@ -29,6 +46,7 @@ const ALLOWED_THUMB_HOSTS = new Set([
   'i9.ytimg.com',
   'yt3.ggpht.com',
   'yt3.googleusercontent.com',
+  'lh3.googleusercontent.com',
   'e-cdns-images.dzcdn.net',
   'cdn-images.dzcdn.net',
   'is1-ssl.mzstatic.com',
@@ -154,7 +172,7 @@ async function searchYouTubeRaw(query: string, limit = 16): Promise<UnifiedTrack
   const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
   if (!match) return [];
 
-  const data = JSON.parse(match[1]) as {
+  let data: {
     contents?: {
       twoColumnSearchResultsRenderer?: {
         primaryContents?: {
@@ -176,6 +194,11 @@ async function searchYouTubeRaw(query: string, limit = 16): Promise<UnifiedTrack
       };
     };
   };
+  try {
+    data = JSON.parse(match[1]) as typeof data;
+  } catch {
+    return [];
+  }
 
   const results: UnifiedTrackResult[] = [];
   const seen = new Set<string>();
@@ -1395,10 +1418,201 @@ function sendJson(
   res.end(JSON.stringify(payload));
 }
 
+function isLoopbackRequest(req: IncomingMessage): boolean {
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+interface RemoteHub {
+  latestHostState: Record<string, unknown> | null;
+  hostClients: Set<ServerResponse>;
+  remoteClients: Set<ServerResponse>;
+}
+
+function createRemoteHub(): RemoteHub {
+  return {
+    latestHostState: null,
+    hostClients: new Set<ServerResponse>(),
+    remoteClients: new Set<ServerResponse>(),
+  };
+}
+
+function isPrivateIpv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const c = Number(m[3]);
+  const d = Number(m[4]);
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+  if (a === 192 && b === 168) return true;
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function isAllowedCorsOrigin(origin: string): boolean {
+  if (!origin) return false;
+  let u: URL;
+  try {
+    u = new URL(origin);
+  } catch {
+    return false;
+  }
+  const { protocol, hostname } = u;
+  if (hostname === 'localhost') {
+    return protocol === 'http:' || protocol === 'https:' || protocol === 'capacitor:';
+  }
+  if (hostname === '127.0.0.1') {
+    return protocol === 'http:' || protocol === 'https:';
+  }
+  if (isPrivateIpv4(hostname)) {
+    return protocol === 'http:' || protocol === 'https:';
+  }
+  return false;
+}
+
+function applyLanCors(req: IncomingMessage, res: ServerResponse): void {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  if (origin && isAllowedCorsOrigin(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Vary', 'Origin');
+  }
+}
+
+function ipv4Priority(ip: string): number {
+  if (ip.startsWith('192.168.')) return 0;
+  if (ip.startsWith('10.')) return 1;
+  const m = /^172\.(\d+)\./.exec(ip);
+  if (m) {
+    const second = Number(m[1]);
+    if (second >= 16 && second <= 31) return 2;
+  }
+  return 3;
+}
+
+function getLanIpv4Addresses(): string[] {
+  const ifaces = os.networkInterfaces();
+  const found = new Set<string>();
+  for (const entries of Object.values(ifaces)) {
+    if (!entries) continue;
+    for (const entry of entries) {
+      if (!entry || entry.internal) continue;
+      if (entry.family !== 'IPv4' && (entry.family as unknown) !== 4) continue;
+      if (!entry.address || entry.address.startsWith('169.254.')) continue;
+      found.add(entry.address);
+    }
+  }
+  return Array.from(found).sort((a, b) => {
+    const diff = ipv4Priority(a) - ipv4Priority(b);
+    return diff !== 0 ? diff : a.localeCompare(b);
+  });
+}
+
+function readJsonBody(req: IncomingMessage, maxBytes = 1024 * 1024): Promise<unknown> {
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.includes('application/json')) {
+    const err = new Error('Content-Type must be application/json') as Error & { statusCode?: number };
+    err.statusCode = 415;
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let done = false;
+
+    const fail = (statusCode: number, message: string) => {
+      if (done) return;
+      done = true;
+      const err = new Error(message) as Error & { statusCode?: number };
+      err.statusCode = statusCode;
+      reject(err);
+    };
+
+    req.on('data', (chunk: Buffer | string) => {
+      if (done) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > maxBytes) {
+        fail(413, 'Payload too large');
+        req.resume();
+        return;
+      }
+      chunks.push(buf);
+    });
+
+    req.on('end', () => {
+      if (done) return;
+      done = true;
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        const err = new Error('Empty JSON body') as Error & { statusCode?: number };
+        err.statusCode = 400;
+        reject(err);
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        const err = new Error('Invalid JSON body') as Error & { statusCode?: number };
+        err.statusCode = 400;
+        reject(err);
+      }
+    });
+
+    req.on('error', () => {
+      fail(400, 'Request stream error');
+    });
+  });
+}
+
+function writeSse(res: ServerResponse, event: string, data: unknown): boolean {
+  if (res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function broadcastSse(clients: Set<ServerResponse>, event: string, data: unknown): number {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  let delivered = 0;
+  for (const client of clients) {
+    if (client.writableEnded || client.destroyed) {
+      clients.delete(client);
+      continue;
+    }
+    try {
+      client.write(payload);
+      delivered += 1;
+    } catch {
+      client.destroy?.();
+      clients.delete(client);
+    }
+  }
+  return delivered;
+}
+
+function broadcastMeta(hub: RemoteHub): void {
+  const meta = {
+    connectedRemotes: hub.remoteClients.size,
+    hostConnected: hub.hostClients.size > 0,
+  };
+  broadcastSse(hub.hostClients, 'meta', meta);
+  broadcastSse(hub.remoteClients, 'meta', meta);
+}
+
 export function catalogPlugin(): Plugin {
   return {
     name: 'cadence-catalog-middleware',
     configureServer(server) {
+      const hub = createRemoteHub();
+      const stateDir = resolveStateDir();
+
       server.middlewares.use(async (req, res, next) => {
         const reqUrl = req.url ?? '';
         if (!reqUrl.startsWith('/api/')) {
@@ -1407,7 +1621,164 @@ export function catalogPlugin(): Plugin {
         }
 
         try {
-          const parsed = new URL(reqUrl, 'http://localhost');
+          applyLanCors(req, res);
+
+          if (req.method === 'OPTIONS') {
+            res.statusCode = 204;
+            res.end();
+            return;
+          }
+
+          const addr = server.httpServer?.address();
+          const activePort =
+            typeof addr === 'object' && addr && 'port' in addr
+              ? addr.port
+              : (server.config.server.port ?? 5173);
+          const parsed = new URL(reqUrl, `http://localhost:${activePort}`);
+
+          // 0a. LAN discovery & host status
+          if (parsed.pathname === '/api/lan/info') {
+            if (req.method !== 'GET') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const ips = getLanIpv4Addresses();
+            sendJson(res, 200, {
+              app: 'cadence',
+              version: '1.2.0',
+              hostname: os.hostname(),
+              port: activePort,
+              ips,
+              urls: ips.map((ip) => `http://${ip}:${activePort}`),
+              connectedRemotes: hub.remoteClients.size,
+              hostConnected: hub.hostClients.size > 0,
+            });
+            return;
+          }
+
+          // 0b. Remote playback state sync (GET snapshot / POST host state broadcast)
+          if (parsed.pathname === '/api/remote/state') {
+            if (req.method === 'GET') {
+              sendJson(res, 200, {
+                state: hub.latestHostState,
+                hostConnected: hub.hostClients.size > 0,
+                connectedRemotes: hub.remoteClients.size,
+              });
+              return;
+            }
+            if (req.method === 'POST') {
+              try {
+                const body = await readJsonBody(req);
+                const candidate =
+                  body && typeof body === 'object' && !Array.isArray(body) && 'state' in body
+                    ? (body as { state?: unknown }).state
+                    : body;
+                if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+                  sendJson(res, 400, { error: 'Invalid state payload' });
+                  return;
+                }
+                hub.latestHostState = {
+                  ...(candidate as Record<string, unknown>),
+                  serverTs: Date.now(),
+                };
+                broadcastSse(hub.remoteClients, 'state', hub.latestHostState);
+                sendJson(res, 200, { ok: true, connectedRemotes: hub.remoteClients.size });
+              } catch (err) {
+                const status = (err as Error & { statusCode?: number }).statusCode || 400;
+                sendJson(res, status, { error: (err as Error).message || 'Invalid JSON body' });
+              }
+              return;
+            }
+            sendJson(res, 405, { error: 'Method not allowed' });
+            return;
+          }
+
+          // 0c. Bidirectional SSE stream for host & remote clients
+          if (parsed.pathname === '/api/remote/events') {
+            if (req.method !== 'GET') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const role = (parsed.searchParams.get('role') ?? 'remote').toLowerCase();
+            if (role !== 'host' && role !== 'remote') {
+              sendJson(res, 400, { error: 'Invalid role. Use host or remote.' });
+              return;
+            }
+
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            req.socket?.setNoDelay?.(true);
+            res.flushHeaders?.();
+
+            const targetSet = role === 'host' ? hub.hostClients : hub.remoteClients;
+            targetSet.add(res);
+            broadcastMeta(hub);
+
+            if (role === 'remote' && hub.latestHostState) {
+              writeSse(res, 'state', hub.latestHostState);
+            }
+
+            let cleaned = false;
+            const cleanup = () => {
+              if (cleaned) return;
+              cleaned = true;
+              clearInterval(keepAlive);
+              if (targetSet.delete(res)) {
+                broadcastMeta(hub);
+              }
+            };
+
+            const keepAlive = setInterval(() => {
+              if (res.writableEnded || res.destroyed) {
+                cleanup();
+                return;
+              }
+              try {
+                res.write(': ping\n\n');
+              } catch {
+                cleanup();
+              }
+            }, 20_000);
+            keepAlive.unref?.();
+
+            res.on('close', cleanup);
+            res.on('error', cleanup);
+            return;
+          }
+
+          // 0d. Remote command relay to host SSE stream
+          if (parsed.pathname === '/api/remote/command') {
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            try {
+              const body = await readJsonBody(req);
+              const payloadObj =
+                body && typeof body === 'object' && !Array.isArray(body)
+                  ? (body as { type?: unknown; payload?: unknown })
+                  : null;
+              const type = payloadObj?.type;
+              if (typeof type !== 'string' || type.length === 0 || type.length > 64) {
+                sendJson(res, 400, { error: 'Invalid command type' });
+                return;
+              }
+              const cmd = {
+                type,
+                payload: payloadObj?.payload === undefined ? null : payloadObj.payload,
+                ts: Date.now(),
+              };
+              const delivered = broadcastSse(hub.hostClients, 'command', cmd);
+              sendJson(res, 200, { ok: true, delivered });
+            } catch (err) {
+              const status = (err as Error & { statusCode?: number }).statusCode || 400;
+              sendJson(res, status, { error: (err as Error).message || 'Invalid JSON body' });
+            }
+            return;
+          }
 
           // 1. Universal music search
           if (parsed.pathname === '/api/search') {
@@ -1441,7 +1812,239 @@ export function catalogPlugin(): Plugin {
             return;
           }
 
-          // 2. Live music-video search for any artist/song
+          // 1b. Direct audio stream proxy with HTTP Range support & Deezer/iTunes preview fallback
+          if (parsed.pathname === '/api/audio-stream') {
+            if (req.method !== 'GET' && req.method !== 'HEAD') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const videoId = (parsed.searchParams.get('v') ?? '').trim();
+            const fallbackQuery = (parsed.searchParams.get('q') ?? '').trim();
+
+            if (!videoId && !fallbackQuery) {
+              sendJson(res, 400, { error: 'Missing video id (v) or fallback query (q)' });
+              return;
+            }
+
+            try {
+              if (videoId && /^[a-zA-Z0-9_-]{6,16}$/.test(videoId)) {
+                let stream = await resolveYouTubeStreams(videoId);
+                if (stream.audioUrl) {
+                  const ok = await proxyMediaRange(
+                    req,
+                    res,
+                    stream.audioUrl,
+                    stream.audioMime || 'audio/mp4',
+                    { returnFalseOnUpstreamError: true },
+                  );
+                  if (ok || res.headersSent) return;
+
+                  invalidateCachedStream(videoId);
+                  stream = await resolveYouTubeStreams(videoId, { bypassCache: true });
+                  if (stream.audioUrl) {
+                    const retryOk = await proxyMediaRange(
+                      req,
+                      res,
+                      stream.audioUrl,
+                      stream.audioMime || 'audio/mp4',
+                      { returnFalseOnUpstreamError: Boolean(fallbackQuery) },
+                    );
+                    if (retryOk || res.headersSent) return;
+                  }
+                }
+              }
+
+              if (fallbackQuery.length >= 2) {
+                const fallback = await resolveFallbackPreviewAudio(fallbackQuery);
+                if (fallback?.url) {
+                  await proxyMediaRange(req, res, fallback.url, fallback.contentType);
+                  return;
+                }
+              }
+
+              sendJson(res, 404, { error: 'Audio stream unavailable' });
+            } catch (err) {
+              if (!res.headersSent) {
+                sendJson(res, 502, { error: (err as Error)?.message || 'Audio stream error' });
+              }
+            }
+            return;
+          }
+
+          // 1c. Direct muted video stream proxy with HTTP Range support
+          if (parsed.pathname === '/api/video-stream') {
+            if (req.method !== 'GET' && req.method !== 'HEAD') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const videoId = (parsed.searchParams.get('v') ?? '').trim();
+            if (!/^[a-zA-Z0-9_-]{6,16}$/.test(videoId)) {
+              sendJson(res, 400, { error: 'Invalid videoId' });
+              return;
+            }
+
+            try {
+              let stream = await resolveYouTubeStreams(videoId);
+              if (!stream.videoUrl) {
+                sendJson(res, 404, { error: 'Direct video stream unavailable' });
+                return;
+              }
+              const ok = await proxyMediaRange(req, res, stream.videoUrl, stream.videoMime || 'video/mp4', {
+                returnFalseOnUpstreamError: true,
+              });
+              if (ok || res.headersSent) return;
+
+              invalidateCachedStream(videoId);
+              stream = await resolveYouTubeStreams(videoId, { bypassCache: true });
+              if (!stream.videoUrl) {
+                sendJson(res, 404, { error: 'Direct video stream unavailable' });
+                return;
+              }
+              await proxyMediaRange(req, res, stream.videoUrl, stream.videoMime || 'video/mp4');
+            } catch (err) {
+              if (!res.headersSent) {
+                sendJson(res, 502, { error: (err as Error)?.message || 'Video stream error' });
+              }
+            }
+            return;
+          }
+
+          // 1d. Stream metadata lookup
+          if (parsed.pathname === '/api/stream-meta') {
+            if (req.method !== 'GET') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const videoId = (parsed.searchParams.get('v') ?? '').trim();
+            if (!/^[a-zA-Z0-9_-]{6,16}$/.test(videoId)) {
+              sendJson(res, 400, { error: 'Invalid videoId' });
+              return;
+            }
+            try {
+              const stream = await resolveYouTubeStreams(videoId);
+              sendJson(res, 200, {
+                hasAudio: Boolean(stream.audioUrl),
+                hasVideo: Boolean(stream.videoUrl),
+                durationSec: stream.durationSec,
+                playableInEmbed: stream.playableInEmbed,
+                isStaticTrack: stream.isStaticTrack,
+              });
+            } catch (err) {
+              sendJson(res, 502, { error: (err as Error)?.message || 'Stream metadata failed' });
+            }
+            return;
+          }
+
+          // 1e. Auto synced/plain lyrics lookup
+          if (parsed.pathname === '/api/lyrics') {
+            if (req.method !== 'GET') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            const artist = (parsed.searchParams.get('artist') ?? '').trim();
+            const title = (parsed.searchParams.get('title') ?? '').trim();
+            const durationRaw =
+              parsed.searchParams.get('duration') ?? parsed.searchParams.get('durationSec') ?? '0';
+            const durationSec = Number.parseFloat(durationRaw) || 0;
+
+            if (!title && !artist) {
+              sendJson(res, 200, { syncedLyrics: null, plainLyrics: null, candidates: [] });
+              return;
+            }
+
+            try {
+              const lyrics = await fetchAutoLyrics({ artist, title, durationSec });
+              sendJson(res, 200, lyrics);
+            } catch (err) {
+              sendJson(res, 502, {
+                syncedLyrics: null,
+                plainLyrics: null,
+                candidates: [],
+                error: String(err),
+              });
+            }
+            return;
+          }
+
+          // 1f. Private auth status & playlist sync
+          if (parsed.pathname === '/api/auth/status') {
+            if (!isLoopbackRequest(req)) {
+              sendJson(res, 403, { error: 'Forbidden: local access only' });
+              return;
+            }
+            if (req.method !== 'GET') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            sendJson(res, 200, getAuthStatus(stateDir));
+            return;
+          }
+
+          if (parsed.pathname === '/api/auth/sync-private') {
+            if (!isLoopbackRequest(req)) {
+              sendJson(res, 403, { error: 'Forbidden: local access only' });
+              return;
+            }
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            let provider = (parsed.searchParams.get('provider') ?? '').trim().toLowerCase();
+            if (!provider) {
+              try {
+                const body = await readJsonBody(req);
+                if (
+                  body &&
+                  typeof body === 'object' &&
+                  !Array.isArray(body) &&
+                  typeof (body as { provider?: unknown }).provider === 'string'
+                ) {
+                  provider = ((body as { provider: string }).provider).trim().toLowerCase();
+                }
+              } catch (err) {
+                if ((err as Error & { statusCode?: number })?.statusCode === 415) {
+                  sendJson(res, 415, { error: (err as Error).message });
+                  return;
+                }
+                // handled by provider validation
+              }
+            }
+            try {
+              const payload = await syncPrivatePlaylists(stateDir, provider);
+              sendJson(res, 200, payload);
+            } catch (err) {
+              const status = (err as Error & { statusCode?: number }).statusCode || 400;
+              sendJson(res, status, { error: (err as Error).message || 'Private playlist sync failed' });
+            }
+            return;
+          }
+
+          // 1g. Disk-persisted app state (survives port changes)
+          if (parsed.pathname === '/api/app-state') {
+            if (!isLoopbackRequest(req)) {
+              sendJson(res, 403, { error: 'Forbidden: local access only' });
+              return;
+            }
+            if (req.method === 'GET') {
+              sendJson(res, 200, readDiskAppState(stateDir));
+              return;
+            }
+            if (req.method === 'POST') {
+              try {
+                const patch = await readJsonBody(req);
+                const merged = writeDiskAppState(stateDir, patch);
+                sendJson(res, 200, merged);
+              } catch (err) {
+                const status = (err as Error & { statusCode?: number }).statusCode || 400;
+                sendJson(res, status, { error: (err as Error).message || 'Invalid app state patch' });
+              }
+              return;
+            }
+            sendJson(res, 405, { error: 'Method not allowed' });
+            return;
+          }
+
+          // 2. Live music-video search for any artist/song (YouTube + iTunes Music Videos)
           if (parsed.pathname === '/api/video') {
             const q = (parsed.searchParams.get('q') ?? '').trim();
             if (q.length < 2) {
@@ -1449,17 +2052,7 @@ export function catalogPlugin(): Plugin {
               return;
             }
             try {
-              const yt = await searchYouTubeRaw(`${q} official video`, 10);
-              const videos: UnifiedVideoResult[] = yt
-                .filter((r) => Boolean(r.youtubeVideoId))
-                .map((r) => ({
-                  id: `ytv-${r.youtubeVideoId}`,
-                  title: r.title,
-                  artist: r.artist,
-                  youtubeVideoId: r.youtubeVideoId!,
-                  posterUrl: r.coverUrl,
-                  durationSec: r.durationSec,
-                }));
+              const videos = await searchMultiSourceVideos(q);
               sendJson(res, 200, { videos });
             } catch (err) {
               sendJson(res, 502, { videos: [], error: String(err) });
@@ -1530,6 +2123,7 @@ export function catalogPlugin(): Plugin {
           // 5. SSRF-safe thumbnail proxy for CORS-clean canvas Album Color extraction
           if (parsed.pathname === '/api/thumb') {
             const target = parsed.searchParams.get('url') ?? '';
+            const MAX_THUMB_BYTES = 5 * 1024 * 1024;
             try {
               const targetUrl = new URL(target);
               if (targetUrl.protocol !== 'https:' || !ALLOWED_THUMB_HOSTS.has(targetUrl.hostname)) {
@@ -1538,7 +2132,10 @@ export function catalogPlugin(): Plugin {
                 res.end('Forbidden host');
                 return;
               }
-              let imgRes = await fetch(targetUrl.toString(), { redirect: 'manual' });
+              let imgRes = await fetch(targetUrl.toString(), {
+                redirect: 'manual',
+                signal: AbortSignal.timeout(10_000),
+              });
               if (imgRes.status >= 300 && imgRes.status < 400) {
                 const location = imgRes.headers.get('location');
                 if (!location) {
@@ -1562,19 +2159,75 @@ export function catalogPlugin(): Plugin {
                   res.end('Forbidden host');
                   return;
                 }
-                imgRes = await fetch(redirectUrl.toString(), { redirect: 'manual' });
+                imgRes = await fetch(redirectUrl.toString(), {
+                  redirect: 'manual',
+                  signal: AbortSignal.timeout(10_000),
+                });
               }
               if (!imgRes.ok) {
+                await imgRes.body?.cancel?.().catch(() => {});
                 res.statusCode = imgRes.status;
                 res.setHeader('Content-Type', 'text/plain; charset=utf-8');
                 res.end('Upstream error');
                 return;
               }
-              const buf = Buffer.from(await imgRes.arrayBuffer());
-              res.setHeader('Content-Type', imgRes.headers.get('content-type') || 'image/jpeg');
+              const rawContentType = (imgRes.headers.get('content-type') || '').split(';')[0].trim();
+              if (!/^image\/(jpeg|png|webp|gif|avif|x-icon)$/i.test(rawContentType)) {
+                await imgRes.body?.cancel?.().catch(() => {});
+                res.statusCode = 415;
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.end('Unsupported media type');
+                return;
+              }
+              const declaredLen = Number.parseInt(imgRes.headers.get('content-length') || '', 10);
+              if (Number.isFinite(declaredLen) && declaredLen > MAX_THUMB_BYTES) {
+                await imgRes.body?.cancel?.().catch(() => {});
+                res.statusCode = 413;
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.end('Thumbnail too large');
+                return;
+              }
+              let buf: Buffer;
+              if (imgRes.body && typeof imgRes.body.getReader === 'function') {
+                const reader = imgRes.body.getReader();
+                const chunks: Buffer[] = [];
+                let total = 0;
+                while (true) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  total += value.byteLength;
+                  if (total > MAX_THUMB_BYTES) {
+                    await reader.cancel().catch(() => {});
+                    res.statusCode = 413;
+                    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                    res.end('Thumbnail too large');
+                    return;
+                  }
+                  chunks.push(Buffer.from(value));
+                }
+                buf = Buffer.concat(chunks, total);
+              } else {
+                buf = Buffer.from(await imgRes.arrayBuffer());
+                if (buf.length > MAX_THUMB_BYTES) {
+                  res.statusCode = 413;
+                  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                  res.end('Thumbnail too large');
+                  return;
+                }
+              }
+              res.setHeader('Content-Type', rawContentType);
+              res.setHeader('X-Content-Type-Options', 'nosniff');
+              res.setHeader('Content-Security-Policy', 'sandbox');
               res.setHeader('Cache-Control', 'public, max-age=86400');
               res.end(buf);
-            } catch {
+            } catch (err) {
+              const name = (err as Error)?.name;
+              if (name === 'TimeoutError' || name === 'AbortError') {
+                res.statusCode = 504;
+                res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                res.end('Thumbnail fetch timed out');
+                return;
+              }
               res.statusCode = 400;
               res.setHeader('Content-Type', 'text/plain; charset=utf-8');
               res.end('Bad thumbnail URL');

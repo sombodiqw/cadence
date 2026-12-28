@@ -42,6 +42,14 @@ interface Props {
   accentHex: string;
   connectedAccounts: AccountSummary[];
   syncingAccounts: boolean;
+  isDesktopApp?: boolean;
+  privateAuthStatus?: {
+    youtube?: { connected: boolean; displayName?: string };
+    spotify?: { connected: boolean; displayName?: string };
+  };
+  onSignInPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
+  onSignOutPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
+  onSyncPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
   onConnectAccount: (platform: 'spotify' | 'youtube' | 'deezer', handle: string) => Promise<void>;
   onDisconnectAccount: (accountId: string) => void;
   onSyncAccount: (accountId?: string) => Promise<void>;
@@ -171,6 +179,11 @@ export function PlaylistsModal({
   accentHex,
   connectedAccounts,
   syncingAccounts,
+  isDesktopApp = false,
+  privateAuthStatus,
+  onSignInPrivateAccount,
+  onSignOutPrivateAccount,
+  onSyncPrivateAccount,
   onConnectAccount,
   onDisconnectAccount,
   onSyncAccount,
@@ -203,6 +216,7 @@ export function PlaylistsModal({
   const [oauthOpen, setOauthOpen] = useState(false);
   const [spotifyClientId, setSpotifyClientId] = useState('');
   const [copiedRedirect, setCopiedRedirect] = useState(false);
+  const [privateBusy, setPrivateBusy] = useState<'youtube' | 'spotify' | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -211,15 +225,6 @@ export function PlaylistsModal({
       setAccountError(null);
     }
   }, [open, initialTab]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -760,10 +765,134 @@ export function PlaylistsModal({
 
             {/* Connect a new account */}
             <section className="space-y-3">
+              {/* 1-Click Private Personal Account Sign-In (No public/unlisted playlist requirement!) */}
+              {onSignInPrivateAccount && (
+                <div className="rounded-2xl border border-white/[0.12] bg-white/[0.04] p-4 space-y-3">
+                  <div>
+                    <h3 className="text-xs font-semibold text-white">
+                      Personal sign-in (private playlists &amp; Liked Music)
+                    </h3>
+                    <p className="text-[11px] text-white/55 mt-0.5">
+                      Sign in once inside Cadence to sync your private playlists and Liked songs directly — no need to make playlists public or unlisted.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {(['youtube', 'spotify'] as const).map((provider) => {
+                      const status = privateAuthStatus?.[provider];
+                      const connected = Boolean(status?.connected);
+                      const busy = privateBusy === provider;
+                      const label = provider === 'youtube' ? 'YouTube Music' : 'Spotify';
+                      return (
+                        <div
+                          key={provider}
+                          className="rounded-xl border border-white/[0.09] bg-black/25 p-3 flex flex-col gap-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <PlatformIcon source={provider} className="h-5 w-5 shrink-0" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">{label}</div>
+                                <div className="text-[10px] text-white/50 truncate">
+                                  {connected
+                                    ? status?.displayName || 'Signed in (private access)'
+                                    : isDesktopApp
+                                      ? 'Private + Liked playlists'
+                                      : 'Available in Cadence Desktop app'}
+                                </div>
+                              </div>
+                            </div>
+                            {connected && (
+                              <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" title="Connected" />
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {connected ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={busy || syncingAccounts}
+                                  onClick={async () => {
+                                    if (!onSyncPrivateAccount) return;
+                                    setPrivateBusy(provider);
+                                    setAccountError(null);
+                                    try {
+                                      await onSyncPrivateAccount(provider);
+                                    } catch (err) {
+                                      setAccountError((err as Error).message || `Could not sync ${label}`);
+                                    } finally {
+                                      setPrivateBusy(null);
+                                    }
+                                  }}
+                                  style={{ backgroundColor: accentHex, color: '#061018' }}
+                                  className="flex-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
+                                >
+                                  <RefreshCw className={`h-3 w-3 ${busy ? 'animate-spin' : ''}`} />
+                                  {busy ? 'Syncing…' : 'Sync private'}
+                                </button>
+                                {onSignOutPrivateAccount && (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                      setPrivateBusy(provider);
+                                      try {
+                                        await onSignOutPrivateAccount(provider);
+                                      } finally {
+                                        setPrivateBusy(null);
+                                      }
+                                    }}
+                                    className="rounded-lg border border-white/12 bg-white/[0.05] hover:bg-rose-500/15 hover:text-rose-200 px-2.5 py-1.5 text-[11px] font-medium text-white/75 transition"
+                                  >
+                                    Sign out
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy || !isDesktopApp}
+                                onClick={async () => {
+                                  setPrivateBusy(provider);
+                                  setAccountError(null);
+                                  try {
+                                    await onSignInPrivateAccount(provider);
+                                  } catch (err) {
+                                    setAccountError((err as Error).message || `Could not sign in to ${label}`);
+                                  } finally {
+                                    setPrivateBusy(null);
+                                  }
+                                }}
+                                style={isDesktopApp ? { backgroundColor: accentHex, color: '#061018' } : undefined}
+                                className={`w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-45 ${
+                                  isDesktopApp
+                                    ? 'hover:brightness-110'
+                                    : 'border border-white/10 bg-white/[0.04] text-white/55 cursor-not-allowed'
+                                }`}
+                              >
+                                {busy ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    Waiting for sign-in…
+                                  </>
+                                ) : (
+                                  <>Sign in to {label}</>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div>
-                <h3 className="text-xs font-semibold text-white/90">Add an account</h3>
+                <h3 className="text-xs font-semibold text-white/90">Public profile sync</h3>
                 <p className="text-[11px] text-white/50">
-                  Enter your profile handle or URL to pull playlists automatically.
+                  Or enter a public handle/URL to pull public playlists without signing in.
                 </p>
               </div>
 

@@ -8,7 +8,8 @@ export type PlayerSkin =
   | 'vision'
   | 'tile'
   | 'showcase'
-  | 'pocket';
+  | 'pocket'
+  | 'lyric-stage';
 
 export type ThemeId =
   | 'liquid-glass'
@@ -54,7 +55,43 @@ export type EdgeLightStyle =
   | 'breathing';
 
 export type EdgePlacement = 'all' | 'top' | 'bottom' | 'corners' | 'sides';
-export type WallpaperStyle = 'video' | 'cinema' | 'nebula' | 'prism' | 'minimal';
+export type WallpaperStyle =
+  | 'video'
+  | 'light-beams'
+  | 'stage-spotlights'
+  | 'liquid-aurora'
+  | 'prism-waves'
+  | 'cosmic-nebula'
+  | 'vinyl-halo'
+  | 'cinema'
+  | 'nebula'
+  | 'prism'
+  | 'minimal';
+
+export type FallbackSceneId =
+  | 'light-beams'
+  | 'stage-spotlights'
+  | 'liquid-aurora'
+  | 'prism-waves'
+  | 'cosmic-nebula'
+  | 'vinyl-halo';
+
+export type VideoFxMode = 'auto' | 'always' | 'off';
+export type VideoFxStyle =
+  | 'parallax-beams'
+  | 'light-beams'
+  | 'cinematic-drift'
+  | 'prism-sweep'
+  | 'beat-zoom';
+
+export interface DesktopWindowSettings {
+  launchAtStartup: boolean;
+  startMinimized: boolean;
+  minimizeToTrayOnClose: boolean;
+  alwaysOnTop: boolean;
+  preventSleepWhilePlaying: boolean;
+  globalMediaKeys: boolean;
+}
 
 export type LyricStyle =
   | 'fisheye'
@@ -74,10 +111,15 @@ export type LyricStyle =
 
 export type FxPreset =
   | 'flat'
+  | 'bass-boost'
+  | 'vocal'
+  | 'club'
+  | 'acoustic'
+  | 'late-night'
+  | 'electronic'
   | 'nightcore'
   | 'slowed-reverb'
   | '8d'
-  | 'bass-boost'
   | 'echo';
 
 export type MusicSource =
@@ -230,12 +272,16 @@ export interface PlayerSettings {
   particlesEnabled: boolean;
   particleGlowSize: number; // 0.6..2.2
 
-  // Video live wallpaper
+  // Video live wallpaper & animated fallbacks
   videoEnabled: boolean;
   videoAutoMatch: boolean;
   videoPauseOnAudioPause: boolean;
   videoDim: number; // 0.15..0.85
   videoBlur: number; // 0..16
+  fallbackScene: FallbackSceneId;
+  alwaysUseFallbackScene: boolean;
+  videoFxMode: VideoFxMode;
+  videoFxStyle: VideoFxStyle;
 
   // Clock customization
   clockEnabled: boolean;
@@ -269,6 +315,8 @@ export interface PlayerSettings {
   shuffle: boolean;
   smartShuffle: boolean;
   eqBands: number[];
+  eqBypass: boolean;
+  eqPreamp: number; // -12..12 dB
   fxPreset: FxPreset;
   fxSpeed: number; // 0.65..1.45
   fxReverb: number; // 0..1
@@ -289,6 +337,7 @@ export const SKIN_META: Array<{ id: PlayerSkin; name: string; subtitle: string }
   { id: 'tile', name: 'Tile', subtitle: 'Corner glass · Inline lyrics' },
   { id: 'showcase', name: 'Showcase', subtitle: 'Corner banner · Accent frame' },
   { id: 'pocket', name: 'Pocket', subtitle: 'Ultra-compact floating mini pill' },
+  { id: 'lyric-stage', name: 'Lyrics', subtitle: 'Album cover & live synced lyrics' },
 ];
 
 export const EDGE_LIGHT_META: Array<{ id: EdgeLightStyle; label: string }> = [
@@ -414,6 +463,32 @@ export const LANGUAGE_META: Array<{ id: AppLanguage; label: string }> = [
   { id: 'tr', label: 'Türkçe' },
 ];
 
+export const FALLBACK_SCENE_META: Array<{ id: FallbackSceneId; label: string; subtitle: string }> = [
+  { id: 'light-beams', label: 'Light Beams', subtitle: 'Volumetric sweeping concert shafts' },
+  { id: 'stage-spotlights', label: 'Stage Spotlights', subtitle: 'Crossed volumetric beams & haze' },
+  { id: 'liquid-aurora', label: 'Liquid Aurora', subtitle: 'Silky northern ribbon currents' },
+  { id: 'prism-waves', label: 'Prism Waves', subtitle: 'Refracted harmonic light bands' },
+  { id: 'cosmic-nebula', label: 'Cosmic Nebula', subtitle: 'Deep multi-layer starlight clouds' },
+  { id: 'vinyl-halo', label: 'Vinyl Halo', subtitle: 'Beat-pulsing acoustic rings & glow' },
+];
+
+export const VIDEO_FX_META: Array<{ id: VideoFxStyle; label: string; subtitle: string }> = [
+  { id: 'parallax-beams', label: 'Parallax + Beams', subtitle: '3D tilt drift & volumetric shafts' },
+  { id: 'light-beams', label: 'Light Beams', subtitle: 'Sweeping atmospheric light rays' },
+  { id: 'cinematic-drift', label: 'Cinematic Drift', subtitle: 'Ken Burns motion & bokeh dust' },
+  { id: 'prism-sweep', label: 'Prism Sweep', subtitle: 'Anamorphic lens streak & flare' },
+  { id: 'beat-zoom', label: 'Beat Pulse', subtitle: 'Subtle bass-locked camera pulse' },
+];
+
+export const DEFAULT_DESKTOP_SETTINGS: DesktopWindowSettings = {
+  launchAtStartup: false,
+  startMinimized: false,
+  minimizeToTrayOnClose: true,
+  alwaysOnTop: false,
+  preventSleepWhilePlaying: true,
+  globalMediaKeys: true,
+};
+
 export const DEFAULT_SETTINGS: PlayerSettings = {
   skin: 'albums',
   theme: 'liquid-glass',
@@ -443,6 +518,10 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   videoPauseOnAudioPause: true,
   videoDim: 0.42,
   videoBlur: 0,
+  fallbackScene: 'light-beams',
+  alwaysUseFallbackScene: false,
+  videoFxMode: 'auto',
+  videoFxStyle: 'parallax-beams',
 
   clockEnabled: true,
   clock24h: false,
@@ -473,6 +552,8 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   shuffle: false,
   smartShuffle: true,
   eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  eqBypass: false,
+  eqPreamp: 0,
   fxPreset: 'flat',
   fxSpeed: 1.0,
   fxReverb: 0,

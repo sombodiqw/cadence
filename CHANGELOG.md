@@ -2,6 +2,26 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [1.2.0] - 2026-12-28
+
+### Added
+
+- **Embed-Free Core Music Playback & Native Electron DSP Engine**: Full-length music playback now runs completely independent of YouTube video embeds — powered by Electron's native hidden YouTube Audio + Web Audio API DSP engine (`electron/ytAudioEngine.mjs`) on desktop and `/api/audio-stream` HTTP Range proxy on web, eliminating YouTube embed restriction errors ("This video is unavailable") across imported playlists and official label tracks.
+- **6 Animated Fallback Visual Scenes (Always Available)**: Added 6 beat-reactive canvas scenes (`Light Beams`, `Stage Spotlights`, `Liquid Aurora`, `Prism Waves`, `Cosmic Nebula`, `Vinyl Halo`) with an **"Always use animated scene"** toggle in **Settings → Media** so rich visuals play automatically when a video is missing, unavailable, or even when a video exists.
+- **1-Click Private Account Sign-In**: Native Electron sign-in windows for **YouTube Music** and **Spotify** sync private playlists, unlisted playlists, and Liked Songs directly (`/api/auth/sync-private` + encrypted local cookie store) without ever making playlists public or unlisted.
+- **Multi-Source Video Backdrops & Animated Video Motion FX**: Combines direct `/api/video-stream` MP4 streams and iTunes Music Videos with automatic basic/static video detection and 5 selectable overlays (`Parallax + Beams`, `Light Beams`, `Cinematic Drift`, `Prism Sweep`, `Beat Pulse`) in **Settings → Media**.
+- **Studio-Grade Working 10-Band Equalizer**: Real-time Web Audio 10-band EQ, `-12..+12 dB` preamp trim, instant A/B Bypass, 11 curated EQ/FX presets (`Flat`, `Bass Boost`, `Vocal`, `Club`, `Acoustic`, `Late Night`, `Electronic`, `Nightcore`, `Slowed + Reverb`, `8D Audio`, `Echo`), and an interactive 60fps Canvas frequency-response curve with live FFT spectrum bars that works on every YouTube, streaming, and local track.
+- **Windows Desktop Settings & System Tray**: Added Fullscreen toggle (`F11` + header button), Launch at Windows Startup, Start Minimized to Tray (`--minimized`), Minimize to Tray on Close, Always on Top, Keep Screen Awake While Playing, Global Hardware Media Keys, persistent window bounds, and System Tray media controls.
+- **New `Lyrics` (`lyric-stage`) Album + Synced Lyrics Aspect Mode**: Dedicated 11th player layout showing a prominent square album cover with track meta and inline lyric controls on the left alongside a soft-masked, auto-scrolling synced lyrics stage on the right (supporting all 14 lyric styles, click-to-seek, timing nudge, version switching, and responsive Settings-dock framing).
+- **Android Companion App & Responsive Phone/Tablet Wi-Fi Remote**: Added a real signed native Android APK (`Cadence-Remote-1.2.0.apk`) with automatic UDP LAN PC discovery (port `4174`), hardware volume rocker control, WebView origin isolation, and an adaptive Phone (4-tab) / Tablet (dual-pane) Wi-Fi remote UI (`/?remote=1` + PWA manifest) for playback, volume, search, playlists, queue, visuals, and EQ control over the same Wi-Fi.
+
+### Fixed
+
+- **YouTube Background Captions Eliminated**: Direct `<video>` backdrop streaming avoids YouTube captions completely, and `YouTubeStage` explicitly disables captions (`cc_load_policy: 0`, `iv_load_policy: 3`, `unloadModule('captions')`, `unloadModule('cc')`) and auto-falls back on unavailable errors.
+- **Automatic Synced Lyrics**: Background auto-fetching (`src/utils/lyricsAuto.ts` + `/api/lyrics`) cleans track metadata, caches/deduplicates lookups, ranks synced LRCLIB candidates by duration, and loads lyrics automatically without pressing "Find lyrics".
+- **Lyrics + Skin Switching Layout Bug**: Fixed ghosted cards (`opacity-15`), vertical collisions with the Clock/ControlsBar, and unclickable controls across all 10 skins (`Albums`, `Arc`, `Pearl`, `Dial`, `Studio`, `Spotlight`, `Vision`, `Tile`, `Showcase`, `Pocket`) when switching layouts with Lyrics active.
+- **First-Run Onboarding Persistence**: Persisted onboarding completion both in `localStorage` and on disk (`/api/app-state` in `%APPDATA%/Cadence`) so the setup tutorial runs strictly once and never reappears across relaunches or port changes.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added

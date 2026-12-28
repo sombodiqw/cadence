@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cadence_bg">#08090D</color>
+    <color name="cadence_surface">#121622</color>
+    <color name="cadence_accent">#38BDF8</color>
+</resources>

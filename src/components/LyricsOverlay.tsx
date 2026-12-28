@@ -2,7 +2,12 @@ import { CloudDownload, Image as ImageIcon, Minus, Music2, Plus, RefreshCw, Rota
 import { useEffect, useRef, useState } from 'react';
 import { AppLanguage, LYRIC_STYLES, LyricLine, LyricStyle, Track } from '../types';
 import { getStrings } from '../utils/i18n';
-import { getActiveLyricIndex, parseLrc } from '../utils/lrc';
+import { getActiveLyricIndex } from '../utils/lrc';
+import {
+  fetchLyricsCandidates,
+  getCachedLyricsCandidates,
+  LyricsCandidate,
+} from '../utils/lyricsAuto';
 
 interface Props {
   open: boolean;
@@ -20,12 +25,6 @@ interface Props {
   onLoadedExternalLyrics: (trackId: string, lines: LyricLine[]) => void;
   onSeek: (sec: number) => void;
   onClose: () => void;
-}
-
-interface LrcCandidate {
-  id: number;
-  label: string;
-  lines: LyricLine[];
 }
 
 export function LyricsOverlay({
@@ -48,20 +47,74 @@ export function LyricsOverlay({
   const ui = getStrings(language);
   const [fetching, setFetching] = useState(false);
   const [fetchMsg, setFetchMsg] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<LrcCandidate[]>([]);
+  const [candidates, setCandidates] = useState<LyricsCandidate[]>([]);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const fetchAbortRef = useRef<AbortController | null>(null);
+  const autoAttemptedTrackRef = useRef<string | null>(null);
+  const onLoadedRef = useRef(onLoadedExternalLyrics);
+  onLoadedRef.current = onLoadedExternalLyrics;
 
   // Reset candidates, status, and context menu cleanly whenever active track changes (prevents cross-track overwrite bug)
   useEffect(() => {
     fetchAbortRef.current?.abort();
+    autoAttemptedTrackRef.current = null;
     setCandidates([]);
     setCandidateIdx(0);
     setFetchMsg(null);
     setContextMenu(null);
     setFetching(false);
   }, [track.id]);
+
+  // Abort any in-flight lyrics request on unmount
+  useEffect(() => {
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Hydrate cached alternate candidates when lyrics are already loaded
+  useEffect(() => {
+    if (!open || track.id === '__idle__' || track.lyrics.length === 0 || candidates.length > 0) return;
+    const cached = getCachedLyricsCandidates(track);
+    if (cached && cached.length > 0) {
+      setCandidates(cached);
+      setCandidateIdx(0);
+    }
+  }, [open, track, candidates.length]);
+
+  // Automatically fetch synced lyrics when opened and active track has no lyrics yet
+  useEffect(() => {
+    if (!open || track.id === '__idle__' || track.lyrics.length > 0) return;
+    if (autoAttemptedTrackRef.current === track.id) return;
+    autoAttemptedTrackRef.current = track.id;
+
+    fetchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
+    const targetTrackId = track.id;
+
+    setFetching(true);
+    setFetchMsg(null);
+
+    fetchLyricsCandidates(track, ctrl.signal)
+      .then((valid) => {
+        if (ctrl.signal.aborted) return;
+        if (valid.length > 0) {
+          setCandidates(valid);
+          setCandidateIdx(0);
+          onLoadedRef.current(targetTrackId, valid[0].lines);
+        }
+      })
+      .catch((err) => {
+        if ((err as Error).name !== 'AbortError') {
+          setFetchMsg('Could not reach lyrics server right now');
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setFetching(false);
+      });
+  }, [open, track]);
 
   // Let Escape dismiss context menu first before closing LyricsOverlay
   useEffect(() => {
@@ -82,34 +135,18 @@ export function LyricsOverlay({
   const effectiveTime = currentTime + offsetMs / 1000;
 
   const handleFetchOnline = async () => {
+    if (track.id === '__idle__') return;
     fetchAbortRef.current?.abort();
     const ctrl = new AbortController();
     fetchAbortRef.current = ctrl;
     const targetTrackId = track.id;
+    autoAttemptedTrackRef.current = targetTrackId;
 
     setFetching(true);
     setFetchMsg(null);
     try {
-      const q = new URLSearchParams({ q: `${track.artist} ${track.title}` });
-      const res = await fetch(`https://lrclib.net/api/search?${q.toString()}`, { signal: ctrl.signal });
-      if (!res.ok) throw new Error('Lyrics service error');
-      const rows = (await res.json()) as Array<{
-        id: number;
-        trackName?: string;
-        artistName?: string;
-        albumName?: string;
-        syncedLyrics?: string | null;
-      }>;
+      const valid = await fetchLyricsCandidates(track, ctrl.signal, { force: true });
       if (ctrl.signal.aborted) return;
-
-      const valid: LrcCandidate[] = rows
-        .filter((r) => Boolean(r.syncedLyrics))
-        .map((r) => ({
-          id: r.id,
-          label: `${r.trackName ?? track.title} · ${r.albumName ?? r.artistName ?? ''}`.trim(),
-          lines: parseLrc(r.syncedLyrics!),
-        }))
-        .filter((c) => c.lines.length > 0);
 
       if (valid.length > 0) {
         setCandidates(valid);
@@ -283,10 +320,20 @@ export function LyricsOverlay({
 
         <div className="flex-1 flex flex-col items-center justify-center gap-5 overflow-y-auto no-scrollbar py-6">
           {track.lyrics.length === 0 ? (
-            <div className="text-center text-white/70">
-              <p className="text-lg font-medium text-white">No synced lyrics yet for this track</p>
-              <p className="text-xs mt-1">Click &ldquo;{ui.findLyrics}&rdquo; above to search public synced lyrics.</p>
-            </div>
+            fetching ? (
+              <div className="command-surface rounded-full px-5 py-2.5 flex items-center gap-2.5 text-sm text-white/80">
+                <span
+                  style={{ backgroundColor: accentHex, boxShadow: `0 0 10px ${accentHex}aa` }}
+                  className="h-2.5 w-2.5 rounded-full animate-pulse shrink-0"
+                />
+                <span>Finding synced lyrics…</span>
+              </div>
+            ) : (
+              <div className="text-center text-white/70">
+                <p className="text-lg font-medium text-white">No synced lyrics yet for this track</p>
+                <p className="text-xs mt-1">Click &ldquo;{ui.findLyrics}&rdquo; above to search public synced lyrics.</p>
+              </div>
+            )
           ) : (
             <>
               {activeIdx === -1 && track.lyrics[0].timeSec > effectiveTime && (

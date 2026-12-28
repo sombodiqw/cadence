@@ -5,6 +5,9 @@ import {
   Film,
   Link2,
   ListMusic,
+  Maximize2,
+  Minimize2,
+  Monitor,
   Moon,
   Palette,
   RefreshCw,
@@ -13,6 +16,7 @@ import {
   Sliders,
   Sparkles,
   Upload,
+  Wifi,
   X,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
@@ -20,10 +24,13 @@ import {
   AppLanguage,
   CLOCK_FONT_META,
   ClockPosition,
+  DEFAULT_DESKTOP_SETTINGS,
   DesktopSticker,
+  DesktopWindowSettings,
   EDGE_LIGHT_META,
   EdgeLightStyle,
   EdgePlacement,
+  FALLBACK_SCENE_META,
   LANGUAGE_META,
   LYRIC_STYLES,
   PlayerSettings,
@@ -33,6 +40,8 @@ import {
   StandbyStyle,
   THEME_META,
   Track,
+  VIDEO_FX_META,
+  VideoFxMode,
   WallpaperStyle,
 } from '../types';
 import { getStrings } from '../utils/i18n';
@@ -57,8 +66,15 @@ interface Props {
   stickers: DesktopSticker[];
   connectedAccounts: ConnectedAccountSummary[];
   syncingAccounts: boolean;
+  desktopSettings?: DesktopWindowSettings;
+  isDesktopApp?: boolean;
+  isFullscreen?: boolean;
+  connectedRemotesCount?: number;
   onFocusChange: (target: SettingsFocusTarget) => void;
   onUpdate: (patch: Partial<PlayerSettings>) => void;
+  onUpdateDesktopSettings?: (patch: Partial<DesktopWindowSettings>) => void;
+  onToggleFullscreen?: () => void;
+  onOpenLanRemote?: () => void;
   onTogglePlatformLink: (id: 'spotify' | 'youtube' | 'apple' | 'soundcloud' | 'amazon') => void;
   onOpenVideoSwitcher: () => void;
   onOpenPlaylists: (initialTab?: 'playlists' | 'accounts') => void;
@@ -104,6 +120,7 @@ const QUICK_PRESETS: Array<{ name: string; desc: string; patch: Partial<PlayerSe
     patch: {
       theme: 'liquid-glass',
       videoEnabled: true,
+      wallpaperStyle: 'video',
       edgeLightEnabled: true,
       edgeStyle: 'ambient',
       particlesEnabled: true,
@@ -118,6 +135,7 @@ const QUICK_PRESETS: Array<{ name: string; desc: string; patch: Partial<PlayerSe
     desc: 'Neon rim and fast beat snap',
     patch: {
       theme: 'neon-midnight',
+      wallpaperStyle: 'video',
       edgeLightEnabled: true,
       edgeStyle: 'pulse',
       edgeIntensity: 1.35,
@@ -163,6 +181,7 @@ const SHORTCUTS: Array<{ keys: string[]; label: string }> = [
   { keys: ['P'], label: 'Playlists' },
   { keys: ['L'], label: 'Lyrics overlay' },
   { keys: ['D'], label: 'Clear desk' },
+  { keys: ['F11'], label: 'Toggle fullscreen' },
   { keys: ['/'], label: 'Search' },
   { keys: ['?'], label: 'Shortcuts' },
 ];
@@ -338,8 +357,15 @@ export function SettingsDrawer({
   stickers,
   connectedAccounts,
   syncingAccounts,
+  desktopSettings = DEFAULT_DESKTOP_SETTINGS,
+  isDesktopApp = false,
+  isFullscreen = false,
+  connectedRemotesCount = 0,
   onFocusChange,
   onUpdate,
+  onUpdateDesktopSettings,
+  onToggleFullscreen,
+  onOpenLanRemote,
   onTogglePlatformLink,
   onOpenVideoSwitcher,
   onOpenPlaylists,
@@ -379,7 +405,7 @@ export function SettingsDrawer({
       label: 'Look',
       icon: <Palette className="h-3.5 w-3.5" strokeWidth={1.75} />,
       keywords:
-        'look theme glass obsidian frosted neon velvet matte layout skin albums arc pearl dial studio spotlight vision tile showcase pocket color accent tint sticker photo preset vibe',
+        'look theme glass obsidian frosted neon velvet matte layout skin albums arc pearl dial studio spotlight vision tile showcase pocket lyrics lyric-stage color accent tint sticker photo preset vibe',
     },
     {
       id: 'glow',
@@ -400,7 +426,7 @@ export function SettingsDrawer({
       label: 'Media',
       icon: <Film className="h-3.5 w-3.5" strokeWidth={1.75} />,
       keywords:
-        'media video wallpaper mp4 dim blur ambient cinema nebula prism minimal pause lyrics synced album fisheye spread karaoke typewriter neon echo glitch wave spotlight flip subtitles',
+        'media video wallpaper mp4 dim blur ambient cinema nebula prism minimal pause lyrics synced album fisheye spread karaoke typewriter neon echo glitch wave spotlight flip subtitles fallback light beams spotlights aurora waves halo parallax effect basic motion',
     },
     {
       id: 'standby',
@@ -413,7 +439,7 @@ export function SettingsDrawer({
       label: 'App',
       icon: <Sliders className="h-3.5 w-3.5" strokeWidth={1.75} />,
       keywords:
-        'app accounts connect spotify youtube apple soundcloud amazon deezer sync playlist smart shuffle playback start 15s battery saver optimized dock badge icon language english shortcuts keyboard onboarding reset',
+        'app accounts connect spotify youtube apple soundcloud amazon deezer sync playlist smart shuffle playback start 15s battery saver optimized dock badge icon language english shortcuts keyboard onboarding reset windows startup minimized tray fullscreen always on top awake media keys android phone tablet wifi lan remote',
     },
   ];
 
@@ -1184,34 +1210,122 @@ export function SettingsDrawer({
                 </div>
 
                 <div>
-                  <SectionLabel>Ambient fallback (when video is off)</SectionLabel>
-                  <div className="grid grid-cols-5 gap-1 p-1 rounded-[12px] bg-white/[0.03] border border-white/[0.08]">
-                    {WALLPAPERS.map((wp) => {
-                      const active = settings.wallpaperStyle === wp;
-                      return (
-                        <button
-                          key={wp}
-                          type="button"
-                          onClick={() => {
-                            setLiveFocus('video');
-                            onUpdate({ wallpaperStyle: wp, videoEnabled: wp === 'video' });
-                          }}
-                          style={
-                            active
-                              ? { backgroundColor: `${accentHex}22`, borderColor: `${accentHex}66` }
-                              : undefined
-                          }
-                          className={`h-7 rounded-[8px] border capitalize text-[11px] font-medium transition-colors ${
-                            active
-                              ? 'text-white'
-                              : 'border-transparent text-white/60 hover:text-white/90 hover:bg-white/[0.04]'
-                          }`}
-                        >
-                          {wp}
-                        </button>
-                      );
-                    })}
+                  <SectionLabel>Animated fallback scene</SectionLabel>
+                  <div className="rounded-[14px] border border-white/[0.08] bg-white/[0.025] p-3.5 flex flex-col gap-3">
+                    <SwitchRow
+                      label="Always use animated scene"
+                      hint="Use animated light beams & visuals even when a music video exists"
+                      checked={settings.alwaysUseFallbackScene}
+                      accentHex={accentHex}
+                      onChange={(v) => {
+                        setLiveFocus('video');
+                        onUpdate(
+                          v
+                            ? { alwaysUseFallbackScene: true, wallpaperStyle: 'video' }
+                            : { alwaysUseFallbackScene: false },
+                        );
+                      }}
+                    />
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {FALLBACK_SCENE_META.map((sc) => {
+                        const active = settings.fallbackScene === sc.id;
+                        return (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            onClick={() => {
+                              setLiveFocus('video');
+                              onUpdate({ fallbackScene: sc.id, wallpaperStyle: 'video' });
+                            }}
+                            style={
+                              active
+                                ? { borderColor: accentHex, backgroundColor: `${accentHex}16` }
+                                : undefined
+                            }
+                            className="rounded-[10px] border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] px-2.5 py-2 text-left transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[12px] font-medium text-white/90 truncate">{sc.label}</span>
+                              {active && <Check className="h-3.5 w-3.5 shrink-0" style={{ color: accentHex }} strokeWidth={2} />}
+                            </div>
+                            <div className="text-[10px] text-white/45 mt-0.5 truncate">{sc.subtitle}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                </div>
+
+                <div>
+                  <SectionLabel>Motion FX over videos</SectionLabel>
+                  <div className="rounded-[14px] border border-white/[0.08] bg-white/[0.025] p-3.5 flex flex-col gap-3">
+                    <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-white/[0.03] border border-white/[0.08]">
+                      {(
+                        [
+                          { id: 'auto', label: 'Basic only' },
+                          { id: 'always', label: 'All videos' },
+                          { id: 'off', label: 'Off' },
+                        ] as Array<{ id: VideoFxMode; label: string }>
+                      ).map((mode) => {
+                        const active = settings.videoFxMode === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => {
+                              setLiveFocus('video');
+                              onUpdate({ videoFxMode: mode.id });
+                            }}
+                            style={
+                              active
+                                ? { backgroundColor: `${accentHex}22`, borderColor: `${accentHex}66` }
+                                : undefined
+                            }
+                            className={`h-7 rounded-[7px] border text-[11px] font-medium transition-colors ${
+                              active
+                                ? 'text-white'
+                                : 'border-transparent text-white/60 hover:text-white/90 hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {settings.videoFxMode !== 'off' && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {VIDEO_FX_META.map((fx) => {
+                          const active = settings.videoFxStyle === fx.id;
+                          return (
+                            <button
+                              key={fx.id}
+                              type="button"
+                              onClick={() => {
+                                setLiveFocus('video');
+                                onUpdate({ videoFxStyle: fx.id });
+                              }}
+                              style={
+                                active
+                                  ? { borderColor: accentHex, backgroundColor: `${accentHex}16` }
+                                  : undefined
+                              }
+                              className="h-8 rounded-[10px] border border-white/[0.08] bg-white/[0.03] hover:bg-white/[0.07] px-2.5 flex items-center justify-between gap-1.5 text-[11px] font-medium transition-colors"
+                            >
+                              <span className={active ? 'text-white truncate' : 'text-white/75 truncate'}>
+                                {fx.label}
+                              </span>
+                              {active && <Check className="h-3 w-3 shrink-0" style={{ color: accentHex }} strokeWidth={2} />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="hidden">
+                  {WALLPAPERS.length}
                 </div>
               </div>
 
@@ -1512,6 +1626,112 @@ export function SettingsDrawer({
                     ))}
                   </div>
                 </Disclosure>
+              </div>
+
+              {/* Windows, Display & Android Remote */}
+              <div
+                onPointerDown={() => setLiveFocus('playback')}
+                className="flex flex-col gap-2.5"
+              >
+                <SectionLabel
+                  right={
+                    <span className="text-[11px] text-white/45 flex items-center gap-1">
+                      <Monitor className="h-3 w-3" />
+                      {isDesktopApp ? 'Windows app' : 'Web'}
+                    </span>
+                  }
+                >
+                  Windows &amp; display
+                </SectionLabel>
+                <div className="rounded-[14px] border border-white/[0.08] bg-white/[0.025] p-3.5 flex flex-col gap-3">
+                  <div className="flex items-center gap-2">
+                    {onToggleFullscreen && (
+                      <button
+                        type="button"
+                        onClick={onToggleFullscreen}
+                        className="flex-1 h-8 rounded-[10px] border border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.1] px-3 text-[12px] font-medium text-white flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        {isFullscreen ? (
+                          <>
+                            <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            Exit fullscreen
+                          </>
+                        ) : (
+                          <>
+                            <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            Fullscreen (F11)
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {onOpenLanRemote && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenLanRemote();
+                        }}
+                        className="flex-1 h-8 rounded-[10px] border border-white/[0.1] bg-white/[0.05] hover:bg-white/[0.1] px-3 text-[12px] font-medium text-white flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Wifi className="h-3.5 w-3.5" style={{ color: accentHex }} strokeWidth={1.75} />
+                        Android remote{connectedRemotesCount > 0 ? ` (${connectedRemotesCount})` : ''}
+                      </button>
+                    )}
+                  </div>
+
+                  {isDesktopApp && onUpdateDesktopSettings && (
+                    <>
+                      <div className="border-t border-white/[0.08]" />
+                      <SwitchRow
+                        label="Launch at Windows startup"
+                        hint="Starts Cadence automatically when you sign in to Windows"
+                        checked={desktopSettings.launchAtStartup}
+                        accentHex={accentHex}
+                        onChange={(v) => onUpdateDesktopSettings({ launchAtStartup: v })}
+                      />
+                      <div className="border-t border-white/[0.08]" />
+                      <SwitchRow
+                        label="Start minimized to tray"
+                        hint="Opens quietly in the Windows taskbar tray without popping up"
+                        checked={desktopSettings.startMinimized}
+                        accentHex={accentHex}
+                        onChange={(v) => onUpdateDesktopSettings({ startMinimized: v })}
+                      />
+                      <div className="border-t border-white/[0.08]" />
+                      <SwitchRow
+                        label="Minimize to tray on close"
+                        hint="Closing the window keeps music playing in the background tray"
+                        checked={desktopSettings.minimizeToTrayOnClose}
+                        accentHex={accentHex}
+                        onChange={(v) => onUpdateDesktopSettings({ minimizeToTrayOnClose: v })}
+                      />
+                      <div className="border-t border-white/[0.08]" />
+                      <SwitchRow
+                        label="Always on top"
+                        hint="Pin Cadence above other Windows apps"
+                        checked={desktopSettings.alwaysOnTop}
+                        accentHex={accentHex}
+                        onChange={(v) => onUpdateDesktopSettings({ alwaysOnTop: v })}
+                      />
+                      <div className="border-t border-white/[0.08]" />
+                      <SwitchRow
+                        label="Keep screen awake while playing"
+                        hint="Prevents display sleep during ambient sessions"
+                        checked={desktopSettings.preventSleepWhilePlaying}
+                        accentHex={accentHex}
+                        onChange={(v) => onUpdateDesktopSettings({ preventSleepWhilePlaying: v })}
+                      />
+                      <div className="border-t border-white/[0.08]" />
+                      <SwitchRow
+                        label="Hardware media keys"
+                        hint="Control Play/Pause and Next/Prev from keyboard media keys"
+                        checked={desktopSettings.globalMediaKeys}
+                        accentHex={accentHex}
+                        onChange={(v) => onUpdateDesktopSettings({ globalMediaKeys: v })}
+                      />
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* Playback & Performance */}
