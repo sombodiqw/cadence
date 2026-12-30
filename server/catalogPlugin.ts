@@ -9,15 +9,22 @@ import {
   resolveYouTubeStreams,
   searchMultiSourceVideos,
 } from './mediaStream.mjs';
+import {
+  fetchAlbumTracks,
+  fetchArtistProfile,
+  searchArtistsRaw,
+} from './artistProfile.mjs';
 import { isLikelyMusicVideo } from './musicFilter.mjs';
 import {
   clearProviderAuth,
   completeGoogleOAuthCallback,
   createGoogleOAuthStart,
   getAuthStatus,
+  parseBrowserSessionInput,
   readDiskAppState,
   resolveStateDir,
   resolveVideoIdsOembed,
+  saveProviderAuth,
   syncPrivatePlaylists,
   writeDiskAppState,
 } from './privateAuth.mjs';
@@ -1832,13 +1839,14 @@ export function catalogPlugin(): Plugin {
               const wantDz = source === 'all' || source === 'deezer' || source === 'spotify';
               const wantAm = source === 'all' || source === 'apple';
 
-              const [yt, dz, am] = await Promise.all([
+              const [yt, dz, am, artists] = await Promise.all([
                 wantYt ? searchYouTubeRaw(q, source === 'youtube' ? 20 : 14).catch(() => []) : Promise.resolve([]),
                 wantDz ? searchDeezerRaw(q, 6).catch(() => []) : Promise.resolve([]),
                 wantAm ? searchAppleRoRaw(q, 5).catch(() => []) : Promise.resolve([]),
+                searchArtistsRaw(q, 4).catch(() => []),
               ]);
 
-              sendJson(res, 200, { results: [...yt, ...dz, ...am] });
+              sendJson(res, 200, { results: [...yt, ...dz, ...am], artists });
             } catch (err) {
               sendJson(res, 502, { results: [], error: String(err) });
             }
@@ -2057,6 +2065,30 @@ export function catalogPlugin(): Plugin {
             } catch (err) {
               res.statusCode = 400;
               res.end(`<!doctype html><html><body style="background:#08090d;color:#f4f6fb;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="text-align:center;max-width:460px;padding:28px;border:1px solid rgba(244,63,94,.35);border-radius:18px;background:#180f14"><h2 style="margin:0 0 8px">Sign-in did not complete</h2><p style="color:#fda4af;font-size:14px;margin:0">${String((err as Error)?.message || 'Authentication failed').replace(/[<>&"]/g, '')}</p></div></body></html>`);
+            }
+            return;
+          }
+
+          if (parsed.pathname === '/api/auth/session') {
+            if (!isLoopbackRequest(req)) {
+              sendJson(res, 403, { error: 'Forbidden: local access only' });
+              return;
+            }
+            if (req.method !== 'POST') {
+              sendJson(res, 405, { error: 'Method not allowed' });
+              return;
+            }
+            try {
+              const body = (await readJsonBody(req)) as Record<string, unknown>;
+              const provider = String(body?.provider ?? '').trim().toLowerCase();
+              const raw = String(body?.raw ?? '').trim();
+              const parsedAuth = parseBrowserSessionInput(provider, raw);
+              const saved = saveProviderAuth(stateDir, provider, parsedAuth);
+              sendJson(res, 200, saved);
+            } catch (err) {
+              sendJson(res, (err as { statusCode?: number })?.statusCode || 400, {
+                error: (err as Error)?.message || 'Could not save session',
+              });
             }
             return;
           }
@@ -2351,6 +2383,54 @@ export function catalogPlugin(): Plugin {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'text/plain; charset=utf-8');
               res.end('Bad thumbnail URL');
+            }
+            return;
+          }
+
+          // 5b. Universal artist profile (songs, albums, EPs, singles, feats)
+          if (parsed.pathname === '/api/artist') {
+            const name = (parsed.searchParams.get('name') ?? '').trim();
+            const id = (parsed.searchParams.get('id') ?? '').trim();
+            const source = (parsed.searchParams.get('source') ?? '').trim().toLowerCase();
+            if (!name && !id) {
+              sendJson(res, 400, { error: 'Missing artist name or id' });
+              return;
+            }
+            try {
+              const profile = await fetchArtistProfile({
+                name,
+                id,
+                source,
+                fallbackYouTubeSearch: searchYouTubeRaw,
+              });
+              if (!profile) {
+                sendJson(res, 404, { error: 'Artist not found' });
+                return;
+              }
+              sendJson(res, 200, profile);
+            } catch (err) {
+              sendJson(res, 502, { error: String(err) });
+            }
+            return;
+          }
+
+          // 5c. Album / EP / Single full tracklist
+          if (parsed.pathname === '/api/album') {
+            const id = (parsed.searchParams.get('id') ?? '').trim();
+            const source = (parsed.searchParams.get('source') ?? 'deezer').trim().toLowerCase();
+            if (!id) {
+              sendJson(res, 400, { error: 'Missing album id' });
+              return;
+            }
+            try {
+              const albumData = await fetchAlbumTracks({ id, source });
+              if (!albumData) {
+                sendJson(res, 404, { error: 'Album not found' });
+                return;
+              }
+              sendJson(res, 200, albumData);
+            } catch (err) {
+              sendJson(res, 502, { error: String(err) });
             }
             return;
           }

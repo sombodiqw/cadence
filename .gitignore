@@ -8,5 +8,6 @@ android-app/*.keystore
 *.tsbuildinfo
 .env
 .env.*
+server/oauthDefaults.local.json
 .DS_Store
 Thumbs.db

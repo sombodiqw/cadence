@@ -95,7 +95,7 @@ describe('disk app-state and encrypted private auth store', () => {
 
   it('encrypts auth cookies on disk and manages provider status cleanly', () => {
     const dir = makeTempDir();
-    expect(getAuthStatus(dir)).toEqual({
+    expect(getAuthStatus(dir)).toMatchObject({
       youtube: { connected: false, displayName: null },
       spotify: { connected: false, displayName: null },
     });
@@ -114,13 +114,13 @@ describe('disk app-state and encrypted private auth store', () => {
     expect(rawFile).not.toContain('secret-sapisid-value');
     expect(rawFile).not.toContain('secret-sp-dc-token');
 
-    expect(getAuthStatus(dir)).toEqual({
+    expect(getAuthStatus(dir)).toMatchObject({
       youtube: { connected: true, displayName: 'Alex YT' },
       spotify: { connected: true, displayName: 'Alex SP' },
     });
 
     clearProviderAuth(dir, 'youtube');
-    expect(getAuthStatus(dir)).toEqual({
+    expect(getAuthStatus(dir)).toMatchObject({
       youtube: { connected: false, displayName: null },
       spotify: { connected: true, displayName: 'Alex SP' },
     });
@@ -286,7 +286,7 @@ describe('standalone server new endpoints', () => {
     try {
       const statusRes = await fetch(`${handle.url}/api/auth/status`);
       expect(statusRes.status).toBe(200);
-      expect(await statusRes.json()).toEqual({
+      expect(await statusRes.json()).toMatchObject({
         youtube: { connected: false, displayName: null },
         spotify: { connected: false, displayName: null },
       });

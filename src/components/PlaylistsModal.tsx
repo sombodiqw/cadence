@@ -2,6 +2,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  ExternalLink,
   FolderUp,
   KeyRound,
   Link2,
@@ -46,9 +47,12 @@ interface Props {
   privateAuthStatus?: {
     youtube?: { connected: boolean; displayName?: string };
     spotify?: { connected: boolean; displayName?: string };
+    googleOAuthBuiltIn?: boolean;
   };
   onSignInPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
-  onStartGoogleBrowserOAuth?: (clientId: string, clientSecret?: string) => Promise<void>;
+  onQuickConnectSession?: (provider: 'youtube' | 'spotify', raw: string) => Promise<void>;
+  onOpenExternalUrl?: (url: string) => void;
+  onStartGoogleBrowserOAuth?: (clientId?: string, clientSecret?: string) => Promise<void>;
   onSignOutPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
   onSyncPrivateAccount?: (provider: 'youtube' | 'spotify') => Promise<void>;
   onConnectAccount: (platform: 'spotify' | 'youtube' | 'deezer', handle: string) => Promise<void>;
@@ -203,6 +207,8 @@ export function PlaylistsModal({
   isDesktopApp = false,
   privateAuthStatus,
   onSignInPrivateAccount,
+  onQuickConnectSession,
+  onOpenExternalUrl,
   onStartGoogleBrowserOAuth,
   onSignOutPrivateAccount,
   onSyncPrivateAccount,
@@ -237,6 +243,8 @@ export function PlaylistsModal({
   const [accountError, setAccountError] = useState<string | null>(null);
   const [oauthOpen, setOauthOpen] = useState(false);
   const [spotifyClientId, setSpotifyClientId] = useState('');
+  const [quickConnectProvider, setQuickConnectProvider] = useState<'youtube' | 'spotify' | null>(null);
+  const [quickSessionInput, setQuickSessionInput] = useState('');
   const [googleOauthOpen, setGoogleOauthOpen] = useState(false);
   const [googleClientId, setGoogleClientId] = useState(() => {
     try {
@@ -841,7 +849,7 @@ export function PlaylistsModal({
                       Personal sign-in (private playlists &amp; Liked Music)
                     </h3>
                     <p className="text-[11px] text-white/55 mt-0.5">
-                      YouTube sign-in opens in your real browser (Chrome/Edge) via official Google OAuth so Google never blocks it. Or import a Google Takeout CSV in the Playlists tab with zero setup.
+                      No API keys, no Client ID, and your playlists stay 100% private (no need to make them public or unlisted).
                     </p>
                   </div>
 
@@ -866,10 +874,12 @@ export function PlaylistsModal({
                                   {connected
                                     ? status?.displayName || 'Signed in (private access)'
                                     : isYt
-                                      ? 'System browser OAuth (private + Liked)'
+                                      ? privateAuthStatus?.googleOAuthBuiltIn
+                                        ? '1-click Google sign-in (private + Liked)'
+                                        : 'Quick connect (private + Liked)'
                                       : isDesktopApp
-                                        ? 'Private + Liked playlists'
-                                        : 'Use Spotify OAuth below'}
+                                        ? '1-click sign-in (private + Liked)'
+                                        : 'Quick connect (private + Liked)'}
                                 </div>
                               </div>
                             </div>
@@ -920,27 +930,61 @@ export function PlaylistsModal({
                                   </button>
                                 )}
                               </>
-                            ) : isYt ? (
+                            ) : isYt && privateAuthStatus?.googleOAuthBuiltIn && onStartGoogleBrowserOAuth ? (
                               <button
                                 type="button"
                                 disabled={busy}
-                                onClick={() => setGoogleOauthOpen((v) => !v)}
+                                onClick={async () => {
+                                  setPrivateBusy('youtube');
+                                  setAccountError(null);
+                                  setQuickConnectProvider(null);
+                                  setGoogleOauthOpen(false);
+                                  try {
+                                    await onStartGoogleBrowserOAuth();
+                                  } catch (err) {
+                                    setAccountError((err as Error).message || 'Could not complete Google sign-in');
+                                  } finally {
+                                    setPrivateBusy(null);
+                                  }
+                                }}
                                 style={{ backgroundColor: accentHex, color: '#061018' }}
                                 className="w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
                               >
                                 {busy ? (
                                   <>
                                     <Loader2 className="h-3 w-3 animate-spin" />
-                                    Waiting for browser sign-in…
+                                    Waiting for Google…
                                   </>
                                 ) : (
-                                  <>Sign in via Browser (Google)</>
+                                  <>Sign in with Google</>
+                                )}
+                              </button>
+                            ) : isYt || !isDesktopApp ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => {
+                                  setQuickSessionInput('');
+                                  setAccountError(null);
+                                  setQuickConnectProvider((cur) => (cur === provider ? null : provider));
+                                  setGoogleOauthOpen(false);
+                                }}
+                                style={{ backgroundColor: accentHex, color: '#061018' }}
+                                className="w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
+                              >
+                                {busy ? (
+                                  <>
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                    Connecting…
+                                  </>
+                                ) : (
+                                  <>Quick Connect {label}</>
                                 )}
                               </button>
                             ) : (
                               <button
                                 type="button"
-                                disabled={busy || !isDesktopApp}
+                                disabled={busy}
                                 onClick={async () => {
                                   setPrivateBusy(provider);
                                   setAccountError(null);
@@ -952,12 +996,8 @@ export function PlaylistsModal({
                                     setPrivateBusy(null);
                                   }
                                 }}
-                                style={isDesktopApp ? { backgroundColor: accentHex, color: '#061018' } : undefined}
-                                className={`w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-45 ${
-                                  isDesktopApp
-                                    ? 'hover:brightness-110'
-                                    : 'border border-white/10 bg-white/[0.04] text-white/55 cursor-not-allowed'
-                                }`}
+                                style={{ backgroundColor: accentHex, color: '#061018' }}
+                                className="w-full rounded-lg px-3 py-1.5 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition hover:brightness-110 disabled:opacity-45"
                               >
                                 {busy ? (
                                   <>
@@ -974,6 +1014,134 @@ export function PlaylistsModal({
                       );
                     })}
                   </div>
+
+                  {quickConnectProvider && onQuickConnectSession && (
+                    <div className="rounded-xl bg-black/30 border border-white/[0.1] p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-[11.5px] font-semibold text-white">
+                          Quick Connect {quickConnectProvider === 'youtube' ? 'YouTube Music' : 'Spotify'} (No API keys)
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url =
+                              quickConnectProvider === 'youtube'
+                                ? 'https://music.youtube.com'
+                                : 'https://open.spotify.com';
+                            if (onOpenExternalUrl) onOpenExternalUrl(url);
+                            else window.open(url, '_blank', 'noopener,noreferrer');
+                          }}
+                          className="rounded-lg border border-white/12 bg-white/[0.06] hover:bg-white/12 px-2.5 py-1 text-[11px] font-medium text-white/85 flex items-center gap-1 transition shrink-0"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          Open {quickConnectProvider === 'youtube' ? 'music.youtube.com' : 'open.spotify.com'}
+                        </button>
+                      </div>
+                      <ol className="text-[11px] text-white/65 space-y-1 list-decimal list-inside leading-relaxed">
+                        <li>
+                          Open{' '}
+                          <strong className="text-white/90">
+                            {quickConnectProvider === 'youtube' ? 'music.youtube.com' : 'open.spotify.com'}
+                          </strong>{' '}
+                          in Chrome/Edge (signed in), press <code className="px-1 py-0.5 rounded bg-white/10 text-white">F12</code> →{' '}
+                          <strong className="text-white/90">Network</strong>.
+                        </li>
+                        <li>
+                          Right-click any request (e.g. <code className="px-1 py-0.5 rounded bg-white/10 text-white">browse</code>) →{' '}
+                          <strong className="text-white/90">Copy → Copy as cURL</strong> (or copy the{' '}
+                          <code className="px-1 py-0.5 rounded bg-white/10 text-white">
+                            {quickConnectProvider === 'youtube' ? 'Cookie' : 'sp_dc'}
+                          </code>{' '}
+                          header) and paste below.
+                        </li>
+                      </ol>
+                      <textarea
+                        rows={2}
+                        value={quickSessionInput}
+                        onChange={(e) => setQuickSessionInput(e.target.value)}
+                        placeholder={
+                          quickConnectProvider === 'youtube'
+                            ? 'Paste Copy as cURL or Cookie header from music.youtube.com…'
+                            : 'Paste Copy as cURL or sp_dc cookie from open.spotify.com…'
+                        }
+                        aria-label="Paste browser session"
+                        className="w-full rounded-xl bg-white/[0.05] border border-white/10 focus:border-white/25 px-3 py-2 text-[11px] font-mono-num text-white placeholder:font-sans placeholder:text-white/40 focus:outline-none transition resize-none"
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {quickConnectProvider === 'youtube' && onStartGoogleBrowserOAuth ? (
+                          <button
+                            type="button"
+                            onClick={() => setGoogleOauthOpen((v) => !v)}
+                            className="text-[10.5px] text-white/45 hover:text-white/75 underline underline-offset-2 transition"
+                          >
+                            {googleOauthOpen ? 'Hide Google Cloud OAuth' : 'Advanced: Google Cloud OAuth'}
+                          </button>
+                        ) : (
+                          <span className="text-[10.5px] text-white/45">
+                            Encrypted locally on your device. Never leaves localhost.
+                          </span>
+                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={privateBusy === quickConnectProvider}
+                            onClick={async () => {
+                              const prov = quickConnectProvider;
+                              setAccountError(null);
+                              try {
+                                const clip = (await navigator.clipboard.readText()).trim();
+                                if (!clip) {
+                                  setAccountError('Clipboard is empty — copy a request as cURL first.');
+                                  return;
+                                }
+                                setQuickSessionInput(clip);
+                                setPrivateBusy(prov);
+                                await onQuickConnectSession(prov, clip);
+                                setQuickSessionInput('');
+                                setQuickConnectProvider(null);
+                              } catch (err) {
+                                setAccountError((err as Error).message || `Could not connect ${prov}`);
+                              } finally {
+                                setPrivateBusy(null);
+                              }
+                            }}
+                            className="rounded-xl border border-white/15 bg-white/[0.08] hover:bg-white/[0.15] px-3 py-1.5 text-xs font-medium text-white transition disabled:opacity-45"
+                          >
+                            Paste &amp; Connect
+                          </button>
+                          <button
+                            type="button"
+                            disabled={privateBusy === quickConnectProvider || !quickSessionInput.trim()}
+                            onClick={async () => {
+                              const prov = quickConnectProvider;
+                              setPrivateBusy(prov);
+                              setAccountError(null);
+                              try {
+                                await onQuickConnectSession(prov, quickSessionInput);
+                                setQuickSessionInput('');
+                                setQuickConnectProvider(null);
+                              } catch (err) {
+                                setAccountError((err as Error).message || `Could not connect ${prov}`);
+                              } finally {
+                                setPrivateBusy(null);
+                              }
+                            }}
+                            style={{ backgroundColor: accentHex, color: '#061018' }}
+                            className="rounded-xl px-3.5 py-1.5 text-xs font-semibold flex items-center gap-1.5 transition hover:brightness-110 disabled:opacity-45 shrink-0"
+                          >
+                            {privateBusy === quickConnectProvider ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                Connecting &amp; syncing…
+                              </>
+                            ) : (
+                              <>Connect &amp; Sync</>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {googleOauthOpen && onStartGoogleBrowserOAuth && (
                     <div className="rounded-xl bg-black/30 border border-white/[0.09] p-3.5 space-y-2.5">

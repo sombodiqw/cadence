@@ -9,12 +9,17 @@ import {
   Plus,
   Search,
   Upload,
+  User,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MusicSource, Track } from '../types';
 import { formatTime } from '../utils/lrc';
-import { parseDirectStreamUrl, searchStreamingCatalog } from '../utils/streamingSearch';
+import {
+  ArtistSummary,
+  parseDirectStreamUrl,
+  searchStreamingCatalogWithArtists,
+} from '../utils/streamingSearch';
 import { PlatformIcon } from './BrandIcons';
 
 interface Props {
@@ -32,6 +37,7 @@ interface Props {
   onImportAudioUrl: (url: string) => void;
   onImportYouTubeUrl: (videoId: string) => void;
   onImportFiles: (files: FileList | File[]) => void;
+  onOpenArtist?: (target: { name: string; id?: string; source?: string }) => void;
   onClose: () => void;
 }
 
@@ -79,12 +85,14 @@ export function SearchModal({
   onImportAudioUrl,
   onImportYouTubeUrl,
   onImportFiles,
+  onOpenArtist,
   onClose,
 }: Props) {
   const [query, setQuery] = useState('');
   const [dragging, setDragging] = useState(false);
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [remoteResults, setRemoteResults] = useState<Track[]>([]);
+  const [remoteArtists, setRemoteArtists] = useState<ArtistSummary[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [justAddedId, setJustAddedId] = useState<string | null>(null);
@@ -147,6 +155,7 @@ export function SearchModal({
     const trimmed = query.trim();
     if (trimmed.length < 2 || activeSource === 'local') {
       setRemoteResults([]);
+      setRemoteArtists([]);
       setSearching(false);
       setSearchError(null);
       return;
@@ -155,6 +164,7 @@ export function SearchModal({
     const parsed = parseDirectStreamUrl(trimmed);
     if (parsed.isDirectAudio || parsed.youtubeVideoId) {
       setRemoteResults([]);
+      setRemoteArtists([]);
       setSearching(false);
       setSearchError(null);
       return;
@@ -165,12 +175,14 @@ export function SearchModal({
       setSearching(true);
       setSearchError(null);
       try {
-        const res = await searchStreamingCatalog(trimmed, activeSource, ctrl.signal);
-        setRemoteResults(res);
+        const res = await searchStreamingCatalogWithArtists(trimmed, activeSource, ctrl.signal);
+        setRemoteResults(res.tracks);
+        setRemoteArtists(res.artists);
       } catch (err) {
         if ((err as Error).name !== 'AbortError') {
           setSearchError('Live catalog unavailable offline. Showing local library matches.');
           setRemoteResults([]);
+          setRemoteArtists([]);
         }
       } finally {
         setSearching(false);
@@ -413,7 +425,21 @@ export function SearchModal({
             {track.title}
           </div>
           <div className="text-[11px] text-white/55 truncate mt-0.5 leading-tight">
-            <span>{track.artist}</span>
+            {onOpenArtist ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenArtist({ name: track.artist });
+                }}
+                className="hover:text-white hover:underline transition-colors text-left"
+                title={`Open ${track.artist} profile`}
+              >
+                {track.artist}
+              </button>
+            ) : (
+              <span>{track.artist}</span>
+            )}
             {track.durationSec > 0 && (
               <>
                 <span className="mx-1.5 text-white/30">·</span>
@@ -681,7 +707,17 @@ export function SearchModal({
           {!q && (
             <div className="flex flex-col gap-2">
               {showArtistChip && activeTrack && (
-                <div className="px-2 pt-1 pb-0.5 flex items-center">
+                <div className="px-2 pt-1 pb-0.5 flex items-center gap-2 flex-wrap">
+                  {onOpenArtist && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenArtist({ name: activeTrack.artist })}
+                      className="h-7 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-[12px] text-white/90 hover:text-white flex items-center gap-1.5 transition-colors"
+                    >
+                      <User className="h-3.5 w-3.5" style={{ color: accentHex }} />
+                      <span>{activeTrack.artist} profile</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setQuery(activeTrack.artist)}
@@ -716,9 +752,66 @@ export function SearchModal({
                 <div className="px-2.5 pt-1 text-[11px] text-amber-300/80">{searchError}</div>
               )}
 
-              {searching && remoteEntries.length === 0 && libraryEntries.length === 0 && (
+              {searching && remoteArtists.length === 0 && remoteEntries.length === 0 && libraryEntries.length === 0 && (
                 <div className="py-10 text-center text-[12px] text-white/45">
                   Searching catalog...
+                </div>
+              )}
+
+              {onOpenArtist && remoteArtists.length > 0 && (
+                <div>
+                  <div className="px-2.5 pt-0.5 pb-1.5 text-[11px] font-medium text-white/40">
+                    Artists
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {remoteArtists.slice(0, 3).map((artist) => (
+                      <button
+                        key={`${artist.source}-${artist.id}`}
+                        type="button"
+                        onClick={() =>
+                          onOpenArtist({
+                            name: artist.name,
+                            id: artist.id,
+                            source: artist.source,
+                          })
+                        }
+                        className="w-full h-[52px] px-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/[0.07] flex items-center justify-between gap-3 text-left transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="h-10 w-10 rounded-full overflow-hidden bg-white/[0.08] shrink-0 flex items-center justify-center border border-white/[0.1]">
+                            {artist.imageUrl ? (
+                              <img
+                                src={artist.imageUrl}
+                                alt={artist.name}
+                                className="h-full w-full object-cover"
+                                loading="lazy"
+                              />
+                            ) : (
+                              <User className="h-4 w-4 text-white/45" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-semibold text-white truncate leading-tight">
+                              {artist.name}
+                            </div>
+                            <div className="text-[11px] text-white/50 truncate mt-0.5 leading-tight">
+                              Artist
+                              {artist.fans > 0 && ` · ${artist.fans.toLocaleString()} listeners`}
+                              {artist.albumsCount && artist.albumsCount > 0
+                                ? ` · ${artist.albumsCount} releases`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-white/[0.08] shrink-0"
+                          style={{ color: accentHex }}
+                        >
+                          Profile
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 

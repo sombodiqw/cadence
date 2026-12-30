@@ -2,6 +2,29 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __privateAuthDir = path.dirname(fileURLToPath(import.meta.url));
+
+export function getDefaultGoogleOAuthConfig() {
+  const envId = String(process.env.CADENCE_GOOGLE_CLIENT_ID || '').trim();
+  const envSecret = String(process.env.CADENCE_GOOGLE_CLIENT_SECRET || '').trim();
+  if (envId) {
+    return { clientId: envId, clientSecret: envSecret };
+  }
+  try {
+    const filePath = path.join(__privateAuthDir, 'oauthDefaults.local.json');
+    if (fs.existsSync(filePath)) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const clientId = String(parsed?.googleClientId || '').trim();
+      const clientSecret = String(parsed?.googleClientSecret || '').trim();
+      if (clientId) return { clientId, clientSecret };
+    }
+  } catch {
+    // ignore missing or malformed local defaults
+  }
+  return { clientId: '', clientSecret: '' };
+}
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -64,7 +87,12 @@ function base64Url(buf) {
 }
 
 export function createGoogleOAuthStart({ clientId, clientSecret = '', redirectUri }) {
-  const cleanClientId = String(clientId || '').trim();
+  const defaults = getDefaultGoogleOAuthConfig();
+  const cleanClientId = String(clientId || '').trim() || defaults.clientId;
+  const cleanClientSecret =
+    String(clientId || '').trim()
+      ? String(clientSecret || '').trim()
+      : String(clientSecret || '').trim() || defaults.clientSecret;
   const cleanRedirect = String(redirectUri || '').trim();
   if (!cleanClientId) {
     const err = new Error('Enter your Google OAuth Client ID first');
@@ -90,7 +118,7 @@ export function createGoogleOAuthStart({ clientId, clientSecret = '', redirectUr
   pendingGoogleOAuth.set(state, {
     verifier,
     clientId: cleanClientId,
-    clientSecret: String(clientSecret || '').trim(),
+    clientSecret: cleanClientSecret,
     redirectUri: cleanRedirect,
     createdAt: now,
   });
@@ -363,6 +391,7 @@ export function getAuthStatus(stateDir) {
   const store = readAuthStore(stateDir);
   const yt = store.youtube || null;
   const sp = store.spotify || null;
+  const defaults = getDefaultGoogleOAuthConfig();
   return {
     youtube: {
       connected: Boolean(yt && (yt.accessToken || yt.refreshToken || yt.cookieHeader || yt.sapisid)),
@@ -372,7 +401,92 @@ export function getAuthStatus(stateDir) {
       connected: Boolean(sp && (sp.spDc || sp.cookieHeader)),
       displayName: sp?.displayName || null,
     },
+    googleOAuthBuiltIn: Boolean(defaults.clientId),
   };
+}
+
+export function parseBrowserSessionInput(provider, rawInput) {
+  const prov = normalizeProvider(provider);
+  const raw = String(rawInput ?? '').trim();
+  if (!raw) {
+    const err = new Error('Paste a cURL command or Cookie header from your browser first.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let cookieHeader = '';
+
+  // 1. cURL -b / --cookie flag (bash or Windows cmd ^-escaped)
+  const curlCookieFlag =
+    /(?:^|\s)(?:-b|--cookie)\s+(?:\^"|["'])([\s\S]*?)(?:\^"|["'])(?=\s|$)/i.exec(raw);
+  if (curlCookieFlag) {
+    cookieHeader = curlCookieFlag[1].replace(/\^([&|<>^%"])/g, '$1').trim();
+  }
+
+  // 2. cURL -H 'cookie: ...' or -H "Cookie: ..." or raw Cookie: header line
+  if (!cookieHeader) {
+    const headerMatch =
+      /(?:-H|--header)\s+(?:\^"|["'])\s*cookie\s*:\s*([\s\S]*?)(?:\^"|["'])(?=\s|$)/i.exec(raw) ||
+      /(?:^|\r?\n)\s*cookie\s*:\s*([^\r\n]+)/i.exec(raw);
+    if (headerMatch) {
+      cookieHeader = headerMatch[1].replace(/\^([&|<>^%"])/g, '$1').trim();
+    }
+  }
+
+  // 3. Copy as fetch ("cookie": "...")
+  if (!cookieHeader) {
+    const fetchMatch = /["']cookie["']\s*:\s*["']([^"']+)["']/i.exec(raw);
+    if (fetchMatch) {
+      cookieHeader = fetchMatch[1].trim();
+    }
+  }
+
+  // 4. Netscape cookies.txt format (tab-separated lines)
+  if (!cookieHeader && raw.includes('\t')) {
+    const pairs = [];
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const cols = trimmed.split('\t');
+      if (cols.length >= 7 && cols[5] && cols[6]) {
+        pairs.push(`${cols[5]}=${cols[6]}`);
+      }
+    }
+    if (pairs.length > 0) cookieHeader = pairs.join('; ');
+  }
+
+  // 5. Raw cookie string fallback (SAPISID=...; ... or sp_dc=... or bare sp_dc token)
+  if (!cookieHeader) {
+    if (raw.includes('=')) {
+      cookieHeader = raw.replace(/\r?\n/g, '; ').trim();
+    } else if (prov === 'spotify' && /^AQ[A-Za-z0-9_-]{30,}$/.test(raw)) {
+      cookieHeader = `sp_dc=${raw}`;
+    }
+  }
+
+  if (prov === 'youtube') {
+    const sapisid =
+      extractCookieValue(cookieHeader, '__Secure-3PAPISID') ||
+      extractCookieValue(cookieHeader, 'SAPISID');
+    if (!sapisid) {
+      const err = new Error(
+        'Could not find a signed-in YouTube session cookie (SAPISID). Make sure you are signed in on music.youtube.com and copied a request as cURL or Cookie header.',
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+    return { cookieHeader, sapisid };
+  }
+
+  const spDc = extractCookieValue(cookieHeader, 'sp_dc');
+  if (!spDc) {
+    const err = new Error(
+      'Could not find a signed-in Spotify session cookie (sp_dc). Make sure you are signed in on open.spotify.com and copied a request as cURL or sp_dc cookie.',
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+  return { cookieHeader, spDc };
 }
 
 export function saveProviderAuth(stateDir, provider, payload = {}) {

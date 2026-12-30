@@ -2,6 +2,14 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [2.0.0] - 2026-12-30
+
+### Added
+
+- **Universal Artist Profiles**: Search any artist (e.g. Marko Glass, international, or underground artists) or click any artist name to open a full discography profile (`src/components/ArtistProfileModal.tsx`, `server/artistProfile.mjs`) featuring a soft-vignetted artist banner + portrait, **Songs**, **Albums**, **EPs**, **Singles**, **Feats / Appears On**, **Similar Artists**, clickable album/EP/single tracklist drill-down, **Play All / Shuffle / Queue All**, and automatic full-length playback resolution.
+- **1-Click "Sign in with Google" for Private YouTube Playlists**: Built-in Desktop OAuth 2.0 PKCE support (`server/privateAuth.mjs`) opens Google's standard login in your system browser and syncs all private YouTube playlists and Liked Music automatically without requiring Client ID/Secret entry or making playlists public/unlisted.
+- **Streamlined Quick Connect (Zero-API-Key Fallback)**: Added loopback-only `POST /api/auth/session` with a smart browser session parser (`Copy as cURL`, `Copy as fetch`, raw `Cookie` header, `sp_dc`, `cookies.txt`) and a 1-click **Paste & Connect** button in `PlaylistsModal.tsx`.
+
 ## [1.2.2] - 2026-12-30
 
 ### Added

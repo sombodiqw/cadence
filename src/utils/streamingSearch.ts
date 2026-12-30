@@ -16,6 +16,67 @@ interface ApiSearchRow {
   isPreview?: boolean;
 }
 
+export interface ArtistSummary {
+  id: string;
+  name: string;
+  imageUrl: string;
+  fans: number;
+  albumsCount?: number;
+  genre?: string;
+  source: 'deezer' | 'apple' | 'youtube';
+}
+
+export interface ArtistRelease {
+  id: string;
+  title: string;
+  artist: string;
+  coverUrl: string;
+  releaseDate: string;
+  year: number;
+  recordType: 'album' | 'ep' | 'single';
+  trackCount?: number;
+  explicit?: boolean;
+  source: 'deezer' | 'apple';
+}
+
+export interface ArtistProfileData {
+  artist: ArtistSummary;
+  topTracks: Track[];
+  albums: ArtistRelease[];
+  eps: ArtistRelease[];
+  singles: ArtistRelease[];
+  feats: Track[];
+  relatedArtists: ArtistSummary[];
+}
+
+export interface AlbumTracklistData {
+  album: ArtistRelease;
+  tracks: Track[];
+}
+
+function mapApiRowToTrack(r: ApiSearchRow): Track {
+  const palette = deterministicPalette(`${r.artist}-${r.title}-${r.album}`);
+  return {
+    id: r.id,
+    title: r.title,
+    artist: r.artist,
+    album: r.album,
+    year: r.year || new Date().getFullYear(),
+    durationSec: r.durationSec || 180,
+    coverUrl: r.coverUrl,
+    accentHex: palette.accentHex,
+    secondaryHex: palette.secondaryHex,
+    backdropGradient: palette.backdropGradient,
+    source: r.source,
+    audioUrl: r.audioUrl,
+    youtubeVideoId: r.youtubeVideoId,
+    externalUrl: r.externalUrl,
+    isPreview: Boolean(r.isPreview),
+    lyrics: [],
+    liked: false,
+  };
+}
+
 /**
  * Universal live catalog search via Cadence's local Vite middleware:
  * - YouTube (every artist worldwide — Romanian trap, underground, international — FULL-LENGTH + live official video)
@@ -23,6 +84,91 @@ interface ApiSearchRow {
  * - Apple Music (RO + global)
  * Falls back gracefully to direct iTunes search if run as a static bundle without middleware.
  */
+export async function searchStreamingCatalogWithArtists(
+  query: string,
+  preferredSource: MusicSource,
+  signal?: AbortSignal,
+): Promise<{ tracks: Track[]; artists: ArtistSummary[] }> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return { tracks: [], artists: [] };
+
+  try {
+    const res = await fetch(
+      `/api/search?q=${encodeURIComponent(trimmed)}&source=${encodeURIComponent(preferredSource)}`,
+      { signal },
+    );
+    if (res.ok) {
+      const data = (await res.json()) as {
+        results?: ApiSearchRow[];
+        artists?: ArtistSummary[];
+      };
+      return {
+        tracks: (data.results ?? []).map(mapApiRowToTrack),
+        artists: Array.isArray(data.artists) ? data.artists : [],
+      };
+    }
+  } catch (err) {
+    if ((err as Error).name === 'AbortError') throw err;
+  }
+
+  const tracks = await searchStreamingCatalog(trimmed, preferredSource, signal);
+  return { tracks, artists: [] };
+}
+
+export async function fetchArtistProfile(
+  params: { name?: string; id?: string; source?: string },
+  signal?: AbortSignal,
+): Promise<ArtistProfileData> {
+  const qs = new URLSearchParams();
+  if (params.name) qs.set('name', params.name);
+  if (params.id) qs.set('id', params.id);
+  if (params.source) qs.set('source', params.source);
+  const res = await fetch(`/api/artist?${qs.toString()}`, { signal });
+  if (!res.ok) {
+    throw new Error(res.status === 404 ? 'Artist not found' : `Artist lookup failed (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    artist: ArtistSummary;
+    topTracks?: ApiSearchRow[];
+    albums?: ArtistRelease[];
+    eps?: ArtistRelease[];
+    singles?: ArtistRelease[];
+    feats?: ApiSearchRow[];
+    relatedArtists?: ArtistSummary[];
+  };
+  return {
+    artist: data.artist,
+    topTracks: (data.topTracks ?? []).map(mapApiRowToTrack),
+    albums: data.albums ?? [],
+    eps: data.eps ?? [],
+    singles: data.singles ?? [],
+    feats: (data.feats ?? []).map(mapApiRowToTrack),
+    relatedArtists: data.relatedArtists ?? [],
+  };
+}
+
+export async function fetchAlbumTracklist(
+  id: string,
+  source: 'deezer' | 'apple' = 'deezer',
+  signal?: AbortSignal,
+): Promise<AlbumTracklistData> {
+  const res = await fetch(
+    `/api/album?id=${encodeURIComponent(id)}&source=${encodeURIComponent(source)}`,
+    { signal },
+  );
+  if (!res.ok) {
+    throw new Error(`Album lookup failed (${res.status})`);
+  }
+  const data = (await res.json()) as {
+    album: ArtistRelease;
+    tracks?: ApiSearchRow[];
+  };
+  return {
+    album: data.album,
+    tracks: (data.tracks ?? []).map(mapApiRowToTrack),
+  };
+}
+
 export async function searchStreamingCatalog(
   query: string,
   preferredSource: MusicSource,
@@ -38,29 +184,7 @@ export async function searchStreamingCatalog(
     );
     if (res.ok) {
       const data = (await res.json()) as { results?: ApiSearchRow[] };
-      const rows = data.results ?? [];
-      return rows.map((r) => {
-        const palette = deterministicPalette(`${r.artist}-${r.title}-${r.album}`);
-        return {
-          id: r.id,
-          title: r.title,
-          artist: r.artist,
-          album: r.album,
-          year: r.year || new Date().getFullYear(),
-          durationSec: r.durationSec || 180,
-          coverUrl: r.coverUrl,
-          accentHex: palette.accentHex,
-          secondaryHex: palette.secondaryHex,
-          backdropGradient: palette.backdropGradient,
-          source: r.source,
-          audioUrl: r.audioUrl,
-          youtubeVideoId: r.youtubeVideoId,
-          externalUrl: r.externalUrl,
-          isPreview: Boolean(r.isPreview),
-          lyrics: [],
-          liked: false,
-        };
-      });
+      return (data.results ?? []).map(mapApiRowToTrack);
     }
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err;

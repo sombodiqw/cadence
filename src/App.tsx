@@ -12,6 +12,7 @@ import { LanConnectModal } from './components/LanConnectModal';
 import { LiveDockBadge } from './components/LiveDockBadge';
 import { LyricsOverlay } from './components/LyricsOverlay';
 import { MobileRemoteView } from './components/MobileRemoteView';
+import { ArtistProfileModal, ArtistProfileTarget } from './components/ArtistProfileModal';
 import { OnboardingModal } from './components/OnboardingModal';
 import { MiniLibraryPopover } from './components/MiniLibraryPopover';
 import { PlaylistsModal } from './components/PlaylistsModal';
@@ -257,6 +258,7 @@ export function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [eqOpen, setEqOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [artistProfileTarget, setArtistProfileTarget] = useState<ArtistProfileTarget | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsFocus, setSettingsFocus] = useState<SettingsFocusTarget>(null);
   const [standbyActive, setStandbyActive] = useState(false);
@@ -287,6 +289,7 @@ export function App() {
   const [privateAuthStatus, setPrivateAuthStatus] = useState<{
     youtube?: { connected: boolean; displayName?: string };
     spotify?: { connected: boolean; displayName?: string };
+    googleOAuthBuiltIn?: boolean;
   }>({});
   const [ytAudioFallbackId, setYtAudioFallbackId] = useState<string | null>(null);
   const [desktopYtFailedId, setDesktopYtFailedId] = useState<string | null>(null);
@@ -1030,12 +1033,35 @@ export function App() {
     [handleSyncPrivateAccount],
   );
 
+  const handleQuickConnectSession = useCallback(
+    async (provider: 'youtube' | 'spotify', raw: string) => {
+      const res = await fetch('/api/auth/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider, raw }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string; displayName?: string };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || `Could not connect ${provider} session`);
+      }
+      setPrivateAuthStatus((prev) => ({
+        ...prev,
+        [provider]: {
+          connected: true,
+          displayName: data.displayName || (provider === 'youtube' ? 'YouTube Music' : 'Spotify'),
+        },
+      }));
+      await handleSyncPrivateAccount(provider);
+    },
+    [handleSyncPrivateAccount],
+  );
+
   const handleStartGoogleBrowserOAuth = useCallback(
-    async (clientId: string, clientSecret?: string) => {
+    async (clientId?: string, clientSecret?: string) => {
       const startRes = await fetch('/api/auth/youtube/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clientId, clientSecret: clientSecret || '' }),
+        body: JSON.stringify({ clientId: clientId || '', clientSecret: clientSecret || '' }),
       });
       const startData = (await startRes.json().catch(() => ({}))) as {
         authUrl?: string;
@@ -1752,6 +1778,63 @@ export function App() {
     [activeId, showToast, resolveAndPlayTrack, startTrackPlayback],
   );
 
+  const handleOpenArtist = useCallback((target: ArtistProfileTarget) => {
+    setSearchOpen(false);
+    setArtistProfileTarget(target);
+  }, []);
+
+  const handlePlayTrackList = useCallback(
+    (list: Track[], options?: { shuffle?: boolean; label?: string }) => {
+      if (list.length === 0) return;
+      const ordered = options?.shuffle
+        ? [...list].sort(() => Math.random() - 0.5)
+        : [...list];
+      smartAbortRef.current?.abort();
+      smartAbortRef.current = null;
+      smartFetchInFlightRef.current = false;
+      setSmartLoading(false);
+      resolveAbortRef.current?.abort();
+
+      const hydrated = ordered.map((t) => ({
+        ...t,
+        liked: likes[t.id] ?? t.liked ?? false,
+      }));
+      const first = hydrated[0];
+      setTracks(hydrated);
+      activeIdRef.current = first.id;
+      setActiveId(first.id);
+      setYtAudioFallbackId(null);
+      setDesktopYtFailedId(null);
+      setCurrentTime(0);
+      setArtistProfileTarget(null);
+      if (startTrackPlayback(first, 0, true)) {
+        setVideoPinnedManual(false);
+        setIsPlaying(true);
+      } else {
+        resolveAndPlayTrack(first, { autoPlay: true });
+      }
+      if (options?.label) {
+        showToast(`Playing ${options.label} (${hydrated.length} tracks)`);
+      }
+    },
+    [likes, resolveAndPlayTrack, showToast, startTrackPlayback],
+  );
+
+  const handleQueueTrackList = useCallback(
+    (list: Track[], label?: string) => {
+      if (list.length === 0) return;
+      setTracks((prev) => {
+        const existingIds = new Set(prev.map((t) => t.id));
+        const fresh = list
+          .filter((t) => !existingIds.has(t.id))
+          .map((t) => ({ ...t, liked: likes[t.id] ?? t.liked ?? false }));
+        return [...prev, ...fresh];
+      });
+      showToast(label ? `Queued ${label} (${list.length} tracks)` : `Added ${list.length} tracks to queue`);
+    },
+    [likes, showToast],
+  );
+
   const handleImportYouTubeUrl = useCallback(
     (videoId: string) => {
       const thumb = `/api/thumb?url=${encodeURIComponent(`https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`)}`;
@@ -2143,6 +2226,7 @@ export function App() {
   useEffect(() => {
     const blockingModalOpen =
       searchOpen ||
+      Boolean(artistProfileTarget) ||
       videoSwitcherOpen ||
       queueDrawerOpen ||
       eqOpen ||
@@ -2164,6 +2248,8 @@ export function App() {
           setSourceMenuOpen(false);
         } else if (shortcutsOpen) {
           setShortcutsOpen(false);
+        } else if (artistProfileTarget) {
+          setArtistProfileTarget(null);
         } else if (searchOpen) {
           setSearchOpen(false);
         } else if (videoSwitcherOpen) {
@@ -2271,6 +2357,7 @@ export function App() {
     standbyActive,
     sourceMenuOpen,
     searchOpen,
+    artistProfileTarget,
     settingsOpen,
     videoSwitcherOpen,
     queueDrawerOpen,
@@ -3692,7 +3779,21 @@ export function App() {
         onImportAudioUrl={handleImportAudioUrl}
         onImportYouTubeUrl={handleImportYouTubeUrl}
         onImportFiles={handleImportFiles}
+        onOpenArtist={handleOpenArtist}
         onClose={() => setSearchOpen(false)}
+      />
+
+      <ArtistProfileModal
+        target={artistProfileTarget}
+        accentHex={accentHex}
+        onSelectArtist={setArtistProfileTarget}
+        onPlayTrack={(track, mode) => {
+          handlePlayStreamingTrack(track, mode);
+          if (mode === 'now') setArtistProfileTarget(null);
+        }}
+        onPlayTrackList={handlePlayTrackList}
+        onQueueTrackList={handleQueueTrackList}
+        onClose={() => setArtistProfileTarget(null)}
       />
 
       <VideoSwitcherModal
@@ -3793,6 +3894,8 @@ export function App() {
         isDesktopApp={isDesktop}
         privateAuthStatus={privateAuthStatus}
         onSignInPrivateAccount={handleSignInPrivateAccount}
+        onQuickConnectSession={handleQuickConnectSession}
+        onOpenExternalUrl={(url) => void desktopBridge.openExternalUrl(url)}
         onStartGoogleBrowserOAuth={handleStartGoogleBrowserOAuth}
         onSignOutPrivateAccount={handleSignOutPrivateAccount}
         onSyncPrivateAccount={handleSyncPrivateAccount}
