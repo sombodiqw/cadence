@@ -21,6 +21,7 @@ export interface LanHostSnapshot {
   settings: Partial<PlayerSettings>;
   smartLoading?: boolean;
   standbyActive?: boolean;
+  activeLyric?: string;
   playlists?: UserPlaylist[];
 }
 

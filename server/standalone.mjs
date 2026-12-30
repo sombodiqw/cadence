@@ -19,6 +19,10 @@ import {
 } from './artistProfile.mjs';
 import { isLikelyMusicVideo } from './musicFilter.mjs';
 import {
+  buildNowPlayingPayload,
+  createNowPlayingWebSocketHub,
+} from './nowPlayingWs.mjs';
+import {
   clearProviderAuth,
   completeGoogleOAuthCallback,
   createGoogleOAuthStart,
@@ -1449,7 +1453,7 @@ function deliverToActiveHost(clients, event, data) {
 
 function broadcastMeta(hub) {
   const meta = {
-    connectedRemotes: hub.remoteClients.size,
+    connectedRemotes: hub.remoteClients.size + (hub.nowPlayingWs?.getClientCount() ?? 0),
     hostConnected: hub.hostClients.size > 0,
   };
   broadcastSse(hub.hostClients, 'meta', meta);
@@ -1461,6 +1465,7 @@ function createRemoteHub() {
     latestHostState: null,
     hostClients: new Set(),
     remoteClients: new Set(),
+    nowPlayingWs: null,
   };
 }
 
@@ -1481,14 +1486,25 @@ async function handleApi(req, parsed, res, hub, activePort, stateDir) {
     const ips = getLanIpv4Addresses();
     sendJson(res, 200, {
       app: 'cadence',
-      version: '2.0.0',
+      version: '2.1.1',
       hostname: os.hostname(),
       port: activePort,
       ips,
       urls: ips.map((ip) => `http://${ip}:${activePort}`),
-      connectedRemotes: hub.remoteClients.size,
+      wsNowPlayingUrl: `ws://127.0.0.1:${activePort}/ws/now-playing`,
+      wnpConnected: Boolean(hub.nowPlayingWs?.isWnpConnected()),
+      connectedRemotes: hub.remoteClients.size + (hub.nowPlayingWs?.getClientCount() ?? 0),
       hostConnected: hub.hostClients.size > 0,
     });
+    return;
+  }
+
+  if (parsed.pathname === '/api/now-playing') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { error: 'Method not allowed' });
+      return;
+    }
+    sendJson(res, 200, buildNowPlayingPayload(hub.latestHostState));
     return;
   }
 
@@ -1514,7 +1530,11 @@ async function handleApi(req, parsed, res, hub, activePort, stateDir) {
         }
         hub.latestHostState = { ...candidate, serverTs: Date.now() };
         broadcastSse(hub.remoteClients, 'state', hub.latestHostState);
-        sendJson(res, 200, { ok: true, connectedRemotes: hub.remoteClients.size });
+        hub.nowPlayingWs?.broadcastState(hub.latestHostState);
+        sendJson(res, 200, {
+          ok: true,
+          connectedRemotes: hub.remoteClients.size + (hub.nowPlayingWs?.getClientCount() ?? 0),
+        });
       } catch (err) {
         sendJson(res, err?.statusCode || 400, { error: err?.message || 'Invalid JSON body' });
       }
@@ -2408,6 +2428,23 @@ export function startCadenceServer(options = {}) {
         res.end('Internal server error');
       }
     }
+  });
+
+  hub.nowPlayingWs = createNowPlayingWebSocketHub(server, {
+    getLatestHostState: () => hub.latestHostState,
+    onCommand: (cmd) => {
+      deliverToActiveHost(hub.hostClients, 'command', {
+        type: cmd.type,
+        payload: cmd.payload ?? {},
+        ts: Date.now(),
+      });
+    },
+    onClientCountChange: () => broadcastMeta(hub),
+    enableWnp: options.enableWnp,
+    wnpPort: options.wnpPort,
+  });
+  server.once('close', () => {
+    hub.nowPlayingWs?.close();
   });
 
   return new Promise((resolve, reject) => {

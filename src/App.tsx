@@ -2896,6 +2896,7 @@ export function App() {
         activeId,
         smartLoading,
         standbyActive,
+        activeLyric: activeLyricText || '',
         playlists: lightPlaylists,
         settings: {
           skin: settings.skin,
@@ -2932,6 +2933,7 @@ export function App() {
     activeId,
     smartLoading,
     standbyActive,
+    activeLyricText,
     settings.skin,
     settings.theme,
     settings.volume,
