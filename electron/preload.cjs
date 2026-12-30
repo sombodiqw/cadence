@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 function subscribe(channel, cb) {
   if (typeof cb !== 'function') {
@@ -22,6 +22,11 @@ contextBridge.exposeInMainWorld('cadenceDesktop', {
   setFullscreen: (flag) => ipcRenderer.invoke('desktop:setFullscreen', Boolean(flag)),
   setPlaybackActive: (playing) => ipcRenderer.invoke('desktop:setPlaybackActive', Boolean(playing)),
   minimizeToTray: () => ipcRenderer.invoke('desktop:minimizeToTray'),
+  setZoomFactor: (factor) => {
+    const clamped = Math.max(0.75, Math.min(1.5, Number(factor) || 1));
+    webFrame.setZoomFactor(clamped);
+    return clamped;
+  },
   openExternalUrl: (url) => ipcRenderer.invoke('desktop:openExternal', String(url || '')),
   signInAccount: (provider) => ipcRenderer.invoke('auth:signIn', provider),
   signOutAccount: (provider) => ipcRenderer.invoke('auth:signOut', provider),

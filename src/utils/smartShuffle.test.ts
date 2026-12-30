@@ -5,6 +5,7 @@ import {
   fetchSmartNextTracks,
   getTopSeedArtists,
   ListeningHistoryEntry,
+  pickSmartNextIndex,
   recordTrackPlay,
 } from './smartShuffle';
 
@@ -194,5 +195,38 @@ describe('smartShuffle utilities', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('picks artist-spaced, no-repeat, skip-aware next index in pickSmartNextIndex', () => {
+    const queue: Track[] = [
+      makeTrack({ id: 't0', artist: 'Artist A', album: 'Alb A', title: 'Song 1' }),
+      makeTrack({ id: 't1', artist: 'Artist A', album: 'Alb A', title: 'Song 2' }),
+      makeTrack({ id: 't2', artist: 'Skipped Artist', album: 'Alb S', title: 'Skipped' }),
+      makeTrack({ id: 't3', artist: 'Artist B', album: 'Alb B', title: 'Loved Song', liked: true }),
+      makeTrack({ id: 't4', artist: 'Artist C', album: 'Alb C', title: 'Already Played' }),
+    ];
+
+    const history: ListeningHistoryEntry[] = [
+      {
+        trackId: 't2',
+        title: 'Skipped',
+        artist: 'Skipped Artist',
+        album: 'Alb S',
+        coverUrl: '',
+        playedAt: Date.now(),
+        playCount: 2,
+        completedRatio: 0.08,
+      },
+    ];
+
+    const nextIdx = pickSmartNextIndex(queue, 0, {
+      playedIds: new Set(['t0', 't4']),
+      recentArtists: ['Artist A'],
+      history,
+      rng: () => 0,
+    });
+
+    // Must prefer Artist B (liked, unplayed, different artist) over same Artist A, skipped Artist, and already-played t4
+    expect(nextIdx).toBe(3);
   });
 });

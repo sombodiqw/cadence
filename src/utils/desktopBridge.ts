@@ -38,6 +38,7 @@ export interface CadenceDesktopAPI {
   setFullscreen: (flag: boolean) => Promise<boolean>;
   setPlaybackActive: (playing: boolean) => Promise<{ active: boolean } | void>;
   minimizeToTray: () => Promise<boolean | void>;
+  setZoomFactor?: (factor: number) => number;
   openExternalUrl?: (url: string) => Promise<boolean>;
   signInAccount: (provider: DesktopAuthProvider) => Promise<DesktopAuthResult>;
   signOutAccount: (provider: DesktopAuthProvider) => Promise<DesktopAuthResult>;
@@ -255,6 +256,18 @@ export function onYtAudioError(cb: (ev: { videoId: string; message: string }) =>
   return native?.onYtAudioError ? native.onYtAudioError(cb) : () => {};
 }
 
+export function setZoomFactor(factor: number): number {
+  const clamped = Math.round(Math.max(0.75, Math.min(1.5, Number.isFinite(factor) ? factor : 1)) * 100) / 100;
+  const native = getNativeBridge();
+  if (native?.setZoomFactor) {
+    return native.setZoomFactor(clamped);
+  }
+  if (typeof document !== 'undefined') {
+    document.documentElement.style.zoom = clamped === 1 ? '' : String(clamped);
+  }
+  return clamped;
+}
+
 export const desktopBridge = {
   get isElectron() {
     return isDesktopApp();
@@ -266,6 +279,7 @@ export const desktopBridge = {
   setFullscreen,
   setPlaybackActive,
   minimizeToTray,
+  setZoomFactor,
   openExternalUrl,
   signInAccount,
   signOutAccount,

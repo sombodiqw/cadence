@@ -2,6 +2,19 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [2.1.0] - 2026-12-30
+
+### Added
+
+- **Global Cross-Platform UI Zoom**: Added persistent interface zoom (`0.75×`–`1.50×`) designed for portable/tablet-sized displays and future Android sync, with a dedicated **Interface zoom** slider and `−` / `100%` / `+` controls in **Settings → Look**, keyboard shortcuts (`Ctrl +`, `Ctrl −`, `Ctrl 0`), `Ctrl + Scroll` support, native Chromium `webFrame.setZoomFactor()` in Electron, and CSS zoom fallback on Web/Android.
+- **Flow-Based Smart Shuffle (Apple Music / YouTube Music / Deezer Flow Style)**: Replaced naive random shuffling with `pickSmartNextIndex()` — a no-repeat shuffle deck with artist/album separation, real listen-completion & skip-ratio feedback (`recordTrackPlay`), and server-side recommendations combining YouTube Watch-Next with Deezer Related Artists DNA (`artist/{id}/related`) plus per-batch artist diversity.
+- **Fast Local-Only Update Script**: Added `scripts/update-local.ps1` (`npm run local:update`) for instant local builds and in-place updates of installed desktop builds without uninstall/reinstall.
+
+### Fixed
+
+- **30-Second Preview Auto-Skip & Premature Electron Track End**: Tracks marked `isPreview` (Deezer/Apple/Spotify previews without a `youtubeVideoId`) now automatically resolve to full-length YouTube audio instead of playing 30-second clips and skipping; `/api/audio-stream` no longer silently degrades a YouTube track to a 30s preview; added a `loadGraceUntil` transition guard in `electron/ytAudioEngine.mjs` to prevent false `ended` events during in-place video switches.
+- **Strict Music-Only Filtering for Google/YouTube Sync & Playlists**: Upgraded `syncYouTubeOAuthPlaylists()` to batch-verify YouTube Data API `videos?part=snippet,contentDetails` metadata (enforcing official `categoryId === "10"` Music category and real durations), applied strict music filtering across private YouTube browse, HTML fallback, oEmbed, and public playlist imports, and added stale playlist pruning (`prunePrefix`) on re-sync so previously saved non-music playlists are automatically removed.
+
 ## [2.0.0] - 2026-12-30
 
 ### Added

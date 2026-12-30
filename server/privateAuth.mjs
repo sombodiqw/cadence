@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isLikelyMusicVideo, parseIso8601DurationSec } from './musicFilter.mjs';
 
 const __privateAuthDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -241,6 +242,7 @@ export async function resolveVideoIdsOembed(videoIds, fetchImpl = fetch) {
         // use defaults
       }
       const { artist, title } = cleanTrackTitle(rawTitle, author);
+      if (!isLikelyMusicVideo(rawTitle, author, 180)) return null;
       return {
         id: `yt-${videoId}`,
         title,
@@ -257,7 +259,9 @@ export async function resolveVideoIdsOembed(videoIds, fetchImpl = fetch) {
     }),
   );
 
-  return settled.filter((s) => s.status === 'fulfilled').map((s) => s.value);
+  return settled
+    .filter((s) => s.status === 'fulfilled' && Boolean(s.value))
+    .map((s) => s.value);
 }
 
 export function resolveStateDir(stateDir) {
@@ -684,6 +688,7 @@ function extractTracksFromYtMusicBrowse(data, fallbackAlbum) {
       subtitleRuns.map((run) => String(run?.text || '').trim()).find((t) => /^\d{1,2}:\d{2}(?::\d{2})?$/.test(t)) ||
       '';
     const durationSec = parseDurationText(durText);
+    if (!isLikelyMusicVideo(title, artist, durationSec, { minSec: 45, maxSec: 900 })) continue;
 
     const thumbs = r.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
     const bestThumb = thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
@@ -742,6 +747,7 @@ function extractTracksFromYtHtml(html, fallbackAlbum) {
     const lenSec = Number.parseInt(String(r.lengthSeconds || ''), 10);
     const durationSec =
       Number.isFinite(lenSec) && lenSec > 0 ? lenSec : parseDurationText(extractYtText(r.lengthText));
+    if (!isLikelyMusicVideo(title, channel, durationSec, { strict: true })) continue;
     const thumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
     tracks.push({
@@ -1120,7 +1126,7 @@ async function syncYouTubeOAuthPlaylists(stateDir, ytAuth, fetchImpl) {
     if (!res.ok) return [];
     const data = await res.json();
     const seen = new Set();
-    const tracks = [];
+    const candidates = [];
     for (const item of data.items || []) {
       const videoId = item?.contentDetails?.videoId || item?.snippet?.resourceId?.videoId || '';
       if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId) || seen.has(videoId)) continue;
@@ -1128,22 +1134,63 @@ async function syncYouTubeOAuthPlaylists(stateDir, ytAuth, fetchImpl) {
       if (!rawTitle || rawTitle === 'Deleted video' || rawTitle === 'Private video') continue;
       seen.add(videoId);
       const channel = String(item?.snippet?.videoOwnerChannelTitle || item?.snippet?.channelTitle || 'YouTube');
-      const { artist, title } = cleanTrackTitle(rawTitle, channel);
       const thumb =
         item?.snippet?.thumbnails?.high?.url ||
         item?.snippet?.thumbnails?.medium?.url ||
         `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+      candidates.push({ videoId, rawTitle, channel, thumb });
+    }
+    if (candidates.length === 0) return [];
+
+    // Verify official YouTube category (categoryId === "10" = Music) and real duration via videos API
+    const metaById = new Map();
+    try {
+      const ids = candidates.map((c) => c.videoId).join(',');
+      const vRes = await fetchImpl(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=${encodeURIComponent(ids)}`,
+        { headers },
+      );
+      if (vRes.ok) {
+        const vData = await vRes.json();
+        for (const v of vData.items || []) {
+          if (!v?.id) continue;
+          metaById.set(v.id, {
+            categoryId: String(v?.snippet?.categoryId || '').trim(),
+            durationSec: parseIso8601DurationSec(v?.contentDetails?.duration),
+          });
+        }
+      }
+    } catch {
+      // Fallback to strict heuristic filter below if videos metadata lookup fails
+    }
+
+    const tracks = [];
+    for (const c of candidates) {
+      const meta = metaById.get(c.videoId);
+      const durationSec = meta?.durationSec > 0 ? meta.durationSec : 180;
+      const hasMeta = Boolean(meta && meta.categoryId);
+      if (
+        !isLikelyMusicVideo(c.rawTitle, c.channel, durationSec, {
+          minSec: 45,
+          maxSec: 900,
+          categoryId: hasMeta ? meta.categoryId : undefined,
+          strict: !hasMeta,
+        })
+      ) {
+        continue;
+      }
+      const { artist, title } = cleanTrackTitle(c.rawTitle, c.channel);
       tracks.push({
-        id: `yt-${videoId}`,
+        id: `yt-${c.videoId}`,
         title,
         artist,
         album: albumName,
         year: new Date().getFullYear(),
-        durationSec: 180,
-        coverUrl: proxyThumbUrl(thumb),
+        durationSec,
+        coverUrl: proxyThumbUrl(c.thumb),
         source: 'youtube',
-        youtubeVideoId: videoId,
-        externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+        youtubeVideoId: c.videoId,
+        externalUrl: `https://music.youtube.com/watch?v=${c.videoId}`,
         isPreview: false,
       });
     }

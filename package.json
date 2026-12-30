@@ -3,7 +3,7 @@
   "description": "Standalone web music player with Liquid Glass themes, beat-reactive edge lights, live video wallpapers, synced lyrics, universal search, and 10-band EQ.",
   "license": "MIT",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "main": "electron/main.mjs",
   "scripts": {
@@ -15,6 +15,7 @@
     "icon:gen": "node scripts/generate-icon.mjs",
     "build:apk": "node scripts/build-android-apk.mjs",
     "desktop": "npm run build && npm run icon:gen && electron .",
+    "local:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-local.ps1",
     "dist:win": "npm run build && npm run icon:gen && electron-builder --win nsis --publish never",
     "replica:check": "node scripts/replica-check.mjs",
     "release": "npm run build && npm test && npm run replica:check"

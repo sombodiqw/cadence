@@ -115,18 +115,23 @@ export function normalizeAccountHandle(platform: AccountPlatform, rawInput: stri
 export function mergeSyncedPlaylists(
   existing: UserPlaylist[],
   synced: UserPlaylist[],
+  prunePrefix?: string,
 ): UserPlaylist[] {
-  if (synced.length === 0) return existing;
+  if (synced.length === 0 && !prunePrefix) return existing;
   const syncedById = new Map(synced.map((pl) => [pl.id, pl]));
-  const updated = existing.map((pl) => {
+  const updated: UserPlaylist[] = [];
+  for (const pl of existing) {
     const replacement = syncedById.get(pl.id);
-    if (!replacement) return pl;
-    syncedById.delete(pl.id);
-    return {
-      ...replacement,
-      createdAt: pl.createdAt,
-    };
-  });
+    if (replacement) {
+      syncedById.delete(pl.id);
+      updated.push({
+        ...replacement,
+        createdAt: pl.createdAt,
+      });
+    } else if (!prunePrefix || !pl.id.startsWith(prunePrefix)) {
+      updated.push(pl);
+    }
+  }
   return [...updated, ...Array.from(syncedById.values())];
 }
 

@@ -357,6 +357,7 @@ async function importYouTubePlaylist(url) {
     }
 
     const durationSec = Number.isFinite(lenSec) && lenSec > 0 ? lenSec : parseDurationText(lenText);
+    if (!isLikelyMusicVideo(rawTitle, channel, durationSec, { strict: true })) continue;
     const { artist, title } = cleanTrackTitle(rawTitle, channel);
     const thumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
@@ -617,6 +618,34 @@ async function fetchYouTubeWatchRelated(videoId, limit = 16) {
   }
 }
 
+async function fetchDeezerRelatedArtistNames(artist, limit = 2) {
+  const clean = String(artist || '').trim();
+  if (!clean) return [];
+  try {
+    const searchRes = await fetch(
+      `https://api.deezer.com/search/artist?q=${encodeURIComponent(clean)}&limit=1`,
+      { signal: AbortSignal.timeout(4000) },
+    );
+    if (!searchRes.ok) return [];
+    const searchData = await searchRes.json();
+    const artistId = searchData?.data?.[0]?.id;
+    if (!artistId) return [];
+
+    const relRes = await fetch(
+      `https://api.deezer.com/artist/${artistId}/related?limit=${Math.max(4, limit * 2)}`,
+      { signal: AbortSignal.timeout(4000) },
+    );
+    if (!relRes.ok) return [];
+    const relData = await relRes.json();
+    const names = (relData?.data ?? [])
+      .map((a) => String(a?.name || '').trim())
+      .filter((n) => n && n.toLowerCase() !== clean.toLowerCase());
+    return names.sort(() => Math.random() - 0.5).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 async function getSmartNextTracks({ videoId, artist, title, seedArtists, excludeIds, limit }) {
   const genericArtists = new Set(['youtube', 'unknown artist', 'cadence', 'local file', '']);
   const cleanArtist = genericArtists.has(artist.toLowerCase()) ? '' : artist;
@@ -636,24 +665,27 @@ async function getSmartNextTracks({ videoId, artist, title, seedArtists, exclude
   for (const id of excludeIds) addExcluded(id);
   if (videoId) addExcluded(videoId);
 
+  const anchorArtist = cleanArtist || cleanSeeds[0] || '';
+  const [relatedTracks, relatedArtists] = await Promise.all([
+    videoId ? fetchYouTubeWatchRelated(videoId, 16) : Promise.resolve([]),
+    anchorArtist ? fetchDeezerRelatedArtistNames(anchorArtist, 2) : Promise.resolve([]),
+  ]);
+
   const queries = [];
-  if (cleanArtist) {
-    queries.push(`${cleanArtist} music`);
-    queries.push(`${cleanArtist} similar artists`);
-  } else {
-    const primarySeed = cleanSeeds[0];
-    if (primarySeed) queries.push(`${primarySeed} music`);
-    const secondSeed = cleanSeeds.find((s) => s.toLowerCase() !== primarySeed?.toLowerCase());
-    if (secondSeed) queries.push(`${secondSeed} music`);
+  for (const rel of relatedArtists) {
+    queries.push(`${rel} official audio`);
+  }
+  if (queries.length < 2 && cleanSeeds.length > 1) {
+    const secondSeed = cleanSeeds.find((s) => s.toLowerCase() !== anchorArtist.toLowerCase());
+    if (secondSeed) queries.push(`${secondSeed} official audio`);
   }
   if (queries.length === 0) {
-    queries.push(title ? `${title} music` : 'official music video song');
+    queries.push(anchorArtist ? `${anchorArtist} official audio` : title ? `${title} official audio` : 'official audio song');
   }
 
-  const [relatedTracks, ...searchBatches] = await Promise.all([
-    videoId ? fetchYouTubeWatchRelated(videoId, 16) : Promise.resolve([]),
-    ...queries.map((q) => searchYouTubeRaw(q, 10).catch(() => [])),
-  ]);
+  const searchBatches = await Promise.all(
+    queries.slice(0, 2).map((q) => searchYouTubeRaw(q, 8).catch(() => [])),
+  );
 
   const tasteTracks = searchBatches
     .flat()
@@ -690,12 +722,29 @@ async function getSmartNextTracks({ videoId, artist, title, seedArtists, exclude
     deduped.push(track);
   }
 
-  const ranked = deduped
-    .map((track, idx) => ({ track, score: idx + Math.random() * 3.5 }))
-    .sort((a, b) => a.score - b.score)
-    .map((entry) => entry.track);
+  const currentArtistLower = cleanArtist.toLowerCase();
+  const picked = [];
+  const overflow = [];
+  const usedArtists = new Set();
 
-  return ranked.slice(0, limit);
+  for (const track of deduped) {
+    const aKey = String(track.artist || '').trim().toLowerCase();
+    const isSameAsCurrent = Boolean(currentArtistLower && aKey === currentArtistLower);
+    if ((picked.length === 0 && isSameAsCurrent) || (aKey && usedArtists.has(aKey))) {
+      overflow.push(track);
+      continue;
+    }
+    if (aKey) usedArtists.add(aKey);
+    picked.push(track);
+    if (picked.length >= limit) break;
+  }
+
+  for (const track of overflow) {
+    if (picked.length >= limit) break;
+    picked.push(track);
+  }
+
+  return picked.slice(0, limit);
 }
 
 function collectYouTubeChannelPlaylists(node, out, seen) {
@@ -1624,7 +1673,7 @@ async function handleApi(req, parsed, res, hub, activePort, stateDir) {
         }
       }
 
-      if (fallbackQuery.length >= 2) {
+      if (!videoId && fallbackQuery.length >= 2) {
         const fallback = await resolveFallbackPreviewAudio(fallbackQuery);
         if (fallback?.url) {
           await proxyMediaRange(req, res, fallback.url, fallback.contentType);

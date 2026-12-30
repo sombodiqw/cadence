@@ -250,6 +250,7 @@ export interface PlayerSettings {
   skin: PlayerSkin;
   theme: ThemeId;
   language: AppLanguage;
+  uiZoom: number; // 0.75..1.5
 
   // Color controls (every one supports 'album-primary' | 'album-secondary' | custom hex)
   accentColorChoice: ColorChoice;
@@ -493,6 +494,7 @@ export const DEFAULT_SETTINGS: PlayerSettings = {
   skin: 'albums',
   theme: 'liquid-glass',
   language: 'en',
+  uiZoom: 1,
 
   accentColorChoice: 'album-primary',
   edgeColorChoice: 'album-primary',

@@ -39,6 +39,7 @@ const DSP_INJECT_SCRIPT = `(() => {
     appliedStart: false,
     endedSent: false,
     readyToUnmute: false,
+    loadGraceUntil: 0,
     smoothBass: 0,
     smoothMid: 0,
     smoothTreble: 0,
@@ -233,6 +234,7 @@ const DSP_INJECT_SCRIPT = `(() => {
         state.endedSent = false;
         state.wantPlaying = Boolean(autoPlay);
         state.readyToUnmute = false;
+        state.loadGraceUntil = Date.now() + 2500;
         if (state.masterGain && state.ctx) {
           state.masterGain.gain.cancelScheduledValues(state.ctx.currentTime);
           state.masterGain.gain.setValueAtTime(0, state.ctx.currentTime);
@@ -302,6 +304,9 @@ const DSP_INJECT_SCRIPT = `(() => {
           player && typeof player.getVideoData === 'function' ? player.getVideoData()?.video_id : null;
         const currentV = playerVideoId || new URLSearchParams(window.location.search).get('v');
         if (state.expectedVideoId && currentV && currentV !== state.expectedVideoId) {
+          if (Date.now() < state.loadGraceUntil) {
+            return { isAd: false, readyToUnmute: false, currentTime: 0, duration: 0, paused: true, ended: false, metrics: null, bins: [] };
+          }
           v.pause();
           if (!state.endedSent && state.wantPlaying) {
             state.endedSent = true;
@@ -392,7 +397,8 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
       const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-      const ended = Boolean(v.ended || (dur > 10 && cur >= dur - 0.35 && v.paused));
+      const inLoadGrace = Date.now() < state.loadGraceUntil;
+      const ended = !inLoadGrace && Boolean(v.ended || (dur > 10 && cur >= dur - 0.35 && v.paused));
       let fireEnded = false;
       if (ended && !state.endedSent && state.wantPlaying) {
         state.endedSent = true;

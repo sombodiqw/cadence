@@ -427,6 +427,7 @@ async function importYouTubePlaylist(url: string): Promise<{ name: string; track
     }
 
     const durationSec = Number.isFinite(lenSec) && lenSec > 0 ? lenSec : parseDurationText(lenText);
+    if (!isLikelyMusicVideo(rawTitle, channel, durationSec, { strict: true })) continue;
     const { artist, title } = cleanTrackTitle(rawTitle, channel);
     const thumb = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
 
@@ -756,6 +757,35 @@ async function fetchYouTubeWatchRelated(videoId: string, limit = 16): Promise<Un
   }
 }
 
+async function fetchDeezerRelatedArtistNames(artist: string, limit = 2): Promise<string[]> {
+  const clean = artist.trim();
+  if (!clean) return [];
+  try {
+    const searchRes = await fetch(
+      `https://api.deezer.com/search/artist?q=${encodeURIComponent(clean)}&limit=1`,
+      { signal: AbortSignal.timeout(4000) },
+    );
+    if (!searchRes.ok) return [];
+    const searchData = (await searchRes.json()) as { data?: Array<{ id?: number }> };
+    const artistId = searchData.data?.[0]?.id;
+    if (!artistId) return [];
+
+    const relRes = await fetch(
+      `https://api.deezer.com/artist/${artistId}/related?limit=${Math.max(4, limit * 2)}`,
+      { signal: AbortSignal.timeout(4000) },
+    );
+    if (!relRes.ok) return [];
+    const relData = (await relRes.json()) as { data?: Array<{ name?: string }> };
+    const names = (relData.data ?? [])
+      .map((a) => a.name?.trim() ?? '')
+      .filter((n) => n && n.toLowerCase() !== clean.toLowerCase());
+    // Lightly shuffle top related artists so consecutive radio batches explore different neighbors
+    return names.sort(() => Math.random() - 0.5).slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
 async function getSmartNextTracks(params: {
   videoId: string;
   artist: string;
@@ -783,24 +813,29 @@ async function getSmartNextTracks(params: {
   for (const id of excludeIds) addExcluded(id);
   if (videoId) addExcluded(videoId);
 
+  // Pull real related artists via Deezer's acoustic/genre graph (Deezer Flow / Apple Music style)
+  // instead of noisy "X similar artists" YouTube searches.
+  const anchorArtist = cleanArtist || cleanSeeds[0] || '';
+  const [relatedTracks, relatedArtists] = await Promise.all([
+    videoId ? fetchYouTubeWatchRelated(videoId, 16) : Promise.resolve([]),
+    anchorArtist ? fetchDeezerRelatedArtistNames(anchorArtist, 2) : Promise.resolve([]),
+  ]);
+
   const queries: string[] = [];
-  if (cleanArtist) {
-    queries.push(`${cleanArtist} music`);
-    queries.push(`${cleanArtist} similar artists`);
-  } else {
-    const primarySeed = cleanSeeds[0];
-    if (primarySeed) queries.push(`${primarySeed} music`);
-    const secondSeed = cleanSeeds.find((s) => s.toLowerCase() !== primarySeed?.toLowerCase());
-    if (secondSeed) queries.push(`${secondSeed} music`);
+  for (const rel of relatedArtists) {
+    queries.push(`${rel} official audio`);
+  }
+  if (queries.length < 2 && cleanSeeds.length > 1) {
+    const secondSeed = cleanSeeds.find((s) => s.toLowerCase() !== anchorArtist.toLowerCase());
+    if (secondSeed) queries.push(`${secondSeed} official audio`);
   }
   if (queries.length === 0) {
-    queries.push(title ? `${title} music` : 'official music video song');
+    queries.push(anchorArtist ? `${anchorArtist} official audio` : title ? `${title} official audio` : 'official audio song');
   }
 
-  const [relatedTracks, ...searchBatches] = await Promise.all([
-    videoId ? fetchYouTubeWatchRelated(videoId, 16) : Promise.resolve([]),
-    ...queries.map((q) => searchYouTubeRaw(q, 10).catch(() => [])),
-  ]);
+  const searchBatches = await Promise.all(
+    queries.slice(0, 2).map((q) => searchYouTubeRaw(q, 8).catch(() => [])),
+  );
 
   const tasteTracks = searchBatches
     .flat()
@@ -810,7 +845,7 @@ async function getSmartNextTracks(params: {
         isLikelyMusicVideo(`${t.artist} - ${t.title}`, t.album, t.durationSec, { strict: true }),
     );
 
-  // Interleave related watch tracks (2) with history taste search tracks (1)
+  // Interleave YouTube Watch-Next session tracks (2) with related-artist DNA tracks (1)
   const interleaved: UnifiedTrackResult[] = [];
   let ri = 0;
   let ti = 0;
@@ -838,12 +873,30 @@ async function getSmartNextTracks(params: {
     deduped.push(track);
   }
 
-  const ranked = deduped
-    .map((track, idx) => ({ track, score: idx + Math.random() * 3.5 }))
-    .sort((a, b) => a.score - b.score)
-    .map((entry) => entry.track);
+  // Enforce artist diversity: max 1 track per artist per batch, and avoid starting with the exact same artist
+  const currentArtistLower = cleanArtist.toLowerCase();
+  const picked: UnifiedTrackResult[] = [];
+  const overflow: UnifiedTrackResult[] = [];
+  const usedArtists = new Set<string>();
 
-  return ranked.slice(0, limit);
+  for (const track of deduped) {
+    const aKey = track.artist.trim().toLowerCase();
+    const isSameAsCurrent = Boolean(currentArtistLower && aKey === currentArtistLower);
+    if ((picked.length === 0 && isSameAsCurrent) || (aKey && usedArtists.has(aKey))) {
+      overflow.push(track);
+      continue;
+    }
+    if (aKey) usedArtists.add(aKey);
+    picked.push(track);
+    if (picked.length >= limit) break;
+  }
+
+  for (const track of overflow) {
+    if (picked.length >= limit) break;
+    picked.push(track);
+  }
+
+  return picked.slice(0, limit);
 }
 
 function collectYouTubeChannelPlaylists(
@@ -1895,7 +1948,7 @@ export function catalogPlugin(): Plugin {
                 }
               }
 
-              if (fallbackQuery.length >= 2) {
+              if (!videoId && fallbackQuery.length >= 2) {
                 const fallback = await resolveFallbackPreviewAudio(fallbackQuery);
                 if (fallback?.url) {
                   await proxyMediaRange(req, res, fallback.url, fallback.contentType);

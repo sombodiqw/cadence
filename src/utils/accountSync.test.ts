@@ -76,6 +76,9 @@ describe('accountSync utilities', () => {
     expect(merged[1].tracks).toHaveLength(2);
     expect(merged[1].createdAt).toBe(2000);
     expect(merged[2].id).toBe('acct-youtube-PL999');
+
+    const pruned = mergeSyncedPlaylists(merged, [synced[1]], 'acct-youtube-');
+    expect(pruned.map((p) => p.id)).toEqual(['custom-1', 'acct-youtube-PL999']);
   });
 
   it('generates RFC 7636 PKCE verifier and SHA-256 base64url code challenge', async () => {

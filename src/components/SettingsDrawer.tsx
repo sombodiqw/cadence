@@ -405,7 +405,7 @@ export function SettingsDrawer({
       label: 'Look',
       icon: <Palette className="h-3.5 w-3.5" strokeWidth={1.75} />,
       keywords:
-        'look theme glass obsidian frosted neon velvet matte layout skin albums arc pearl dial studio spotlight vision tile showcase pocket lyrics lyric-stage color accent tint sticker photo preset vibe',
+        'look theme glass obsidian frosted neon velvet matte layout skin albums arc pearl dial studio spotlight vision tile showcase pocket lyrics lyric-stage color accent tint sticker photo preset vibe zoom scale size',
     },
     {
       id: 'glow',
@@ -714,6 +714,60 @@ export function SettingsDrawer({
                     );
                   })}
                 </div>
+              </div>
+
+              <div className="rounded-[14px] border border-white/[0.08] bg-white/[0.025] p-3.5 text-[12px] flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[12px] font-medium text-white/90">Interface zoom</div>
+                    <div className="text-[11px] text-white/45">Ctrl + / − / 0 or Ctrl + Scroll</div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate({
+                          uiZoom: Math.round(Math.max(0.75, (settings.uiZoom ?? 1) - 0.05) * 100) / 100,
+                        })
+                      }
+                      aria-label="Zoom out"
+                      className="h-7 w-7 rounded-[8px] border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.1] text-white/85 font-medium transition-colors"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdate({ uiZoom: 1 })}
+                      title="Reset to 100%"
+                      className="h-7 px-2 rounded-[8px] border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.1] text-[11px] font-mono-num text-white/90 transition-colors min-w-[48px]"
+                    >
+                      {Math.round((settings.uiZoom ?? 1) * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdate({
+                          uiZoom: Math.round(Math.min(1.5, (settings.uiZoom ?? 1) + 0.05) * 100) / 100,
+                        })
+                      }
+                      aria-label="Zoom in"
+                      className="h-7 w-7 rounded-[8px] border border-white/[0.1] bg-white/[0.04] hover:bg-white/[0.1] text-white/85 font-medium transition-colors"
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.5}
+                  step={0.05}
+                  value={settings.uiZoom ?? 1}
+                  onChange={(e) => onUpdate({ uiZoom: Number(e.target.value) })}
+                  aria-label="Interface zoom"
+                  style={{ accentColor: accentHex }}
+                  className="w-full h-1.5 rounded-full bg-white/15 cursor-pointer"
+                />
               </div>
 
               <div className="rounded-[14px] border border-white/[0.08] bg-white/[0.025] p-3.5 text-[12px]">

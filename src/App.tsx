@@ -98,6 +98,7 @@ import {
   ListeningHistoryEntry,
   fetchSmartNextTracks,
   loadListeningHistory,
+  pickSmartNextIndex,
   recordTrackPlay,
   saveListeningHistory,
 } from './utils/smartShuffle';
@@ -350,6 +351,8 @@ export function App() {
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
   const lastRecordedTrackIdRef = useRef<string>('');
+  const sessionPlayedIdsRef = useRef<Set<string>>(new Set());
+  const recentArtistsRef = useRef<string[]>([]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -396,6 +399,12 @@ export function App() {
         void desktopBridge.ytAudioStop();
         audioEngine.setExternalTelemetry(null);
       }
+      // Never play 30-second Deezer/iTunes/Spotify previews directly; resolve full-length YouTube track instead
+      if (track.isPreview && !track.youtubeVideoId) {
+        audioEngine.stop();
+        ytStageRef.current?.pause();
+        return false;
+      }
       const playable = toAudioPlayableTrack(track);
       if (playable.audioUrl || playable.synth) {
         ytStageRef.current?.pause();
@@ -436,7 +445,7 @@ export function App() {
     if (!nextTrack || nextTrack.id === IDLE_TRACK.id) return;
     const ctrl = new AbortController();
     const timer = window.setTimeout(() => {
-      if (!nextTrack.youtubeVideoId && !nextTrack.audioUrl && !nextTrack.synth) {
+      if ((!nextTrack.youtubeVideoId && !nextTrack.audioUrl && !nextTrack.synth) || (nextTrack.isPreview && !nextTrack.youtubeVideoId)) {
         void fetch(
           `/api/resolve-track?q=${encodeURIComponent(`${nextTrack.artist} ${nextTrack.title}`)}`,
           { signal: ctrl.signal },
@@ -451,6 +460,8 @@ export function App() {
                   ? {
                       ...t,
                       youtubeVideoId: ytId,
+                      audioUrl: undefined,
+                      isPreview: false,
                       coverUrl: t.coverUrl || data.track?.coverUrl || '',
                       durationSec: data.track?.durationSec || t.durationSec,
                     }
@@ -484,6 +495,35 @@ export function App() {
   );
   const clockColorHex = resolveColorChoice(settings.clockColorChoice, activeTrack);
   const lyricsColorHex = resolveColorChoice(settings.lyricsColorChoice, activeTrack);
+
+  // Keep active track's album colors synced whenever track or artwork changes (covers queue, playlists, artist profiles)
+  useEffect(() => {
+    const cover = activeTrack.coverUrl;
+    const trackId = activeTrack.id;
+    if (!cover || trackId === IDLE_TRACK.id) return;
+    let cancelled = false;
+    void extractAlbumColors(cover, `${activeTrack.artist}-${activeTrack.title}`).then((colors) => {
+      if (cancelled) return;
+      setTracks((prev) => {
+        let changed = false;
+        const next = prev.map((t) => {
+          if (t.id !== trackId) return t;
+          if (t.accentHex === colors.accentHex && t.secondaryHex === colors.secondaryHex) return t;
+          changed = true;
+          return {
+            ...t,
+            accentHex: colors.accentHex,
+            secondaryHex: colors.secondaryHex,
+            backdropGradient: colors.backdropGradient,
+          };
+        });
+        return changed ? next : prev;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTrack.id, activeTrack.coverUrl, activeTrack.artist, activeTrack.title]);
 
   const currentSkinIndex = SKIN_META.findIndex((s) => s.id === settings.skin);
   const currentThemeIndex = THEME_META.findIndex((t) => t.id === settings.theme);
@@ -839,6 +879,10 @@ export function App() {
     if (!isPlaying) return;
     if (lastRecordedTrackIdRef.current === activeTrack.id) return;
     lastRecordedTrackIdRef.current = activeTrack.id;
+    sessionPlayedIdsRef.current.add(activeTrack.id);
+    if (activeTrack.artist) {
+      recentArtistsRef.current = [...recentArtistsRef.current.slice(-5), activeTrack.artist];
+    }
     setListeningHistory((prev) => recordTrackPlay(prev, activeTrack));
   }, [isPlaying, hasTracks, activeTrack]);
 
@@ -986,7 +1030,7 @@ export function App() {
             }),
           }));
 
-        setPlaylists((prev) => mergeSyncedPlaylists(prev, syncedPlaylists));
+        setPlaylists((prev) => mergeSyncedPlaylists(prev, syncedPlaylists, `priv-${provider}-`));
         if (data.account) {
           const acctId = `private:${provider}:${data.account.handle}`;
           const nextAcct: ConnectedAccount = {
@@ -1137,7 +1181,7 @@ export function App() {
             }
             const res = await syncAccountPlaylists(acct);
             syncedPlaylistCount += res.playlists.length;
-            setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists));
+            setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists, `acct-${acct.platform}-`));
             setConnectedAccounts((prev) =>
               prev.map((a) =>
                 a.id === acct.id
@@ -1186,7 +1230,7 @@ export function App() {
           autoSync: true,
         };
         setConnectedAccounts((prev) => [nextAccount, ...prev.filter((a) => a.id !== acctId)]);
-        setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists));
+        setPlaylists((prev) => mergeSyncedPlaylists(prev, res.playlists, `acct-${platform}-`));
         showToast(
           `Connected ${nextAccount.displayName} · ${res.playlists.length} playlist${res.playlists.length === 1 ? '' : 's'} synced`,
         );
@@ -1363,6 +1407,28 @@ export function App() {
     audioEngine.setVolume(settings.volume, settings.muted);
   }, [settings.volume, settings.muted]);
 
+  // Apply persisted cross-platform UI zoom (Electron native webFrame zoom or CSS zoom on Web/Android)
+  useEffect(() => {
+    desktopBridge.setZoomFactor(settings.uiZoom ?? 1);
+  }, [settings.uiZoom]);
+
+  // Ctrl/Cmd + Mouse Wheel zoom
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.05 : -0.05;
+      setSettings((prev) => {
+        const nextZoom = Math.round(Math.max(0.75, Math.min(1.5, (prev.uiZoom ?? 1) + delta)) * 100) / 100;
+        if (nextZoom === prev.uiZoom) return prev;
+        showToast(`Zoom ${Math.round(nextZoom * 100)}%`);
+        return { ...prev, uiZoom: nextZoom };
+      });
+    };
+    window.addEventListener('wheel', onWheel, { passive: false });
+    return () => window.removeEventListener('wheel', onWheel);
+  }, [showToast]);
+
   useEffect(() => {
     if (!isPlaying || usingDesktopYtAudio) return;
     const id = window.setInterval(() => {
@@ -1419,6 +1485,8 @@ export function App() {
                   ? {
                       ...t,
                       youtubeVideoId: ytId,
+                      audioUrl: undefined,
+                      isPreview: false,
                       coverUrl: resolvedCover,
                       durationSec: data?.track?.durationSec || t.durationSec,
                     }
@@ -1448,6 +1516,8 @@ export function App() {
               const resolvedTrack: Track = {
                 ...track,
                 youtubeVideoId: ytId,
+                audioUrl: undefined,
+                isPreview: false,
                 coverUrl: resolvedCover,
                 durationSec: data?.track?.durationSec || track.durationSec,
               };
@@ -1471,6 +1541,12 @@ export function App() {
       const sourceTracks = trackList ?? tracks;
       const nextTrack = sourceTracks.find((t) => t.id === id);
       if (!nextTrack) return;
+      // Record completion/skip ratio for the track we are leaving so Smart Shuffle learns skips vs full listens
+      const leaving = activeTrackRef.current;
+      if (leaving && leaving.id !== IDLE_TRACK.id && leaving.id !== id && leaving.durationSec > 0 && currentTimeRef.current > 1) {
+        const ratio = Math.max(0, Math.min(1, currentTimeRef.current / leaving.durationSec));
+        setListeningHistory((prev) => recordTrackPlay(prev, leaving, ratio));
+      }
       resolveAbortRef.current?.abort();
       activeIdRef.current = id;
       setActiveId(id);
@@ -1492,14 +1568,20 @@ export function App() {
   const pickNextIndex = useCallback((): number => {
     if (tracks.length <= 1) return 0;
     if (settings.shuffle) {
-      let idx = activeIndex;
-      while (idx === activeIndex) {
-        idx = Math.floor(Math.random() * tracks.length);
+      if (sessionPlayedIdsRef.current.size >= tracks.length) {
+        sessionPlayedIdsRef.current.clear();
+        if (activeTrack.id !== IDLE_TRACK.id) {
+          sessionPlayedIdsRef.current.add(activeTrack.id);
+        }
       }
-      return idx;
+      return pickSmartNextIndex(tracks, activeIndex, {
+        playedIds: sessionPlayedIdsRef.current,
+        recentArtists: recentArtistsRef.current,
+        history: listeningHistory,
+      });
     }
     return (activeIndex + 1) % tracks.length;
-  }, [tracks.length, settings.shuffle, activeIndex]);
+  }, [tracks, settings.shuffle, activeIndex, activeTrack.id, listeningHistory]);
 
   // Manual Next always advances (even in repeatMode: 'one')
   const handleNext = useCallback(() => {
@@ -1530,6 +1612,9 @@ export function App() {
   }, [tracks, activeIndex, selectAndPlay, usingYtAudioFallback, usingDesktopYtAudio]);
 
   const handleTrackEnded = useCallback(() => {
+    if (activeTrack.id !== IDLE_TRACK.id) {
+      setListeningHistory((prev) => recordTrackPlay(prev, activeTrack, 1));
+    }
     if (settings.repeatMode === 'one') {
       if (usingDesktopYtAudio) {
         void desktopBridge.ytAudioSeek(0);
@@ -1612,7 +1697,7 @@ export function App() {
       setIsPlaying(false);
     } else {
       const playable = toAudioPlayableTrack(activeTrack);
-      if (!playable.audioUrl && !playable.synth) {
+      if ((activeTrack.isPreview && !activeTrack.youtubeVideoId) || (!playable.audioUrl && !playable.synth)) {
         resolveAndPlayTrack(activeTrack, { autoPlay: true });
         return;
       }
@@ -2283,6 +2368,29 @@ export function App() {
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+          e.preventDefault();
+          const nextZoom = Math.round(Math.min(1.5, (settings.uiZoom ?? 1) + 0.05) * 100) / 100;
+          updateSettings({ uiZoom: nextZoom });
+          showToast(`Zoom ${Math.round(nextZoom * 100)}%`);
+          return;
+        }
+        if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+          e.preventDefault();
+          const nextZoom = Math.round(Math.max(0.75, (settings.uiZoom ?? 1) - 0.05) * 100) / 100;
+          updateSettings({ uiZoom: nextZoom });
+          showToast(`Zoom ${Math.round(nextZoom * 100)}%`);
+          return;
+        }
+        if (e.key === '0' || e.code === 'Numpad0') {
+          e.preventDefault();
+          updateSettings({ uiZoom: 1 });
+          showToast('Zoom 100%');
+          return;
+        }
+      }
+
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       const target = e.target as HTMLElement | null;
@@ -2377,7 +2485,9 @@ export function App() {
     settings.lyricsEnabled,
     settings.clearDesk,
     settings.muted,
+    settings.uiZoom,
     updateSettings,
+    showToast,
   ]);
 
   const activeOffsetMs = lyricOffsets[activeTrack.id] ?? 0;

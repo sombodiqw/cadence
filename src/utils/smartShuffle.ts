@@ -266,6 +266,100 @@ export function deduplicateSmartTracks(
   return out;
 }
 
+/**
+ * Apple Music / Deezer Flow inspired smart shuffle selector:
+ * - No-repeat cycle until every track in the queue has been played
+ * - Separates same artist & same album so artists never cluster back-to-back
+ * - Weights by session feedback (boosts liked/completed tracks, demotes skipped ones)
+ */
+export function pickSmartNextIndex(
+  tracks: Track[],
+  activeIndex: number,
+  options: {
+    playedIds?: Set<string>;
+    recentArtists?: string[];
+    history?: ListeningHistoryEntry[];
+    rng?: () => number;
+  } = {},
+): number {
+  if (tracks.length <= 1) return 0;
+
+  const current = activeIndex >= 0 && activeIndex < tracks.length ? tracks[activeIndex] : null;
+  const playedIds = options.playedIds ?? new Set<string>();
+  const recentArtists = (options.recentArtists ?? [])
+    .map((a) => a.trim().toLowerCase())
+    .filter((a) => a && !GENERIC_ARTISTS.has(a));
+  const currentArtist = current?.artist?.trim().toLowerCase() ?? '';
+  const currentAlbum = current?.album?.trim().toLowerCase() ?? '';
+  const rng = options.rng ?? Math.random;
+
+  const historyByTrack = new Map<string, ListeningHistoryEntry>();
+  const artistSkipPenalty = new Map<string, number>();
+  for (const h of options.history ?? []) {
+    historyByTrack.set(h.trackId, h);
+    if (h.youtubeVideoId) historyByTrack.set(`yt-${h.youtubeVideoId}`, h);
+    const aKey = h.artist?.trim().toLowerCase() ?? '';
+    if (aKey && !GENERIC_ARTISTS.has(aKey) && h.completedRatio !== undefined && h.completedRatio < 0.25) {
+      artistSkipPenalty.set(aKey, (artistSkipPenalty.get(aKey) ?? 0) + 1);
+    }
+  }
+
+  let candidates: number[] = [];
+  for (let i = 0; i < tracks.length; i++) {
+    if (i === activeIndex) continue;
+    if (!playedIds.has(tracks[i].id)) candidates.push(i);
+  }
+  // Full cycle completed: reset pool to all other tracks
+  if (candidates.length === 0) {
+    for (let i = 0; i < tracks.length; i++) {
+      if (i !== activeIndex) candidates.push(i);
+    }
+  }
+
+  const scored = candidates.map((idx) => {
+    const t = tracks[idx];
+    const artistKey = t.artist?.trim().toLowerCase() ?? '';
+    const albumKey = t.album?.trim().toLowerCase() ?? '';
+    let score = 10;
+
+    // Strong artist & album separation (Apple Music / iPod Smart Shuffle rule)
+    if (artistKey && !GENERIC_ARTISTS.has(artistKey)) {
+      if (artistKey === currentArtist) score -= 6.5;
+      const recIdx = recentArtists.lastIndexOf(artistKey);
+      if (recIdx >= 0) {
+        const distance = recentArtists.length - recIdx;
+        if (distance === 1) score -= 4.0;
+        else if (distance === 2) score -= 2.2;
+        else if (distance === 3) score -= 1.0;
+      }
+      const skips = artistSkipPenalty.get(artistKey) ?? 0;
+      if (skips > 0) score -= Math.min(2.5, skips * 0.9);
+    }
+    if (albumKey && albumKey === currentAlbum) {
+      score -= 1.5;
+    }
+
+    // Session & history feedback (likes + listen completion ratio)
+    if (t.liked) score += 1.6;
+    const h = historyByTrack.get(t.id);
+    if (h) {
+      if (h.liked) score += 1.2;
+      if (h.completedRatio !== undefined) {
+        if (h.completedRatio >= 0.75) score += 0.9;
+        else if (h.completedRatio < 0.25) score -= 2.4;
+      }
+    }
+
+    // Small organic jitter so repeated sessions stay fresh
+    score += rng() * 1.4;
+    return { idx, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const topBand = scored.slice(0, Math.min(3, scored.length));
+  return topBand[Math.floor(rng() * topBand.length)].idx;
+}
+
 export async function fetchSmartNextTracks(params: {
   currentTrack?: Track | null;
   history: ListeningHistoryEntry[];
