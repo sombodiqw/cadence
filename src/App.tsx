@@ -99,6 +99,8 @@ import {
   fetchSmartNextTracks,
   loadListeningHistory,
   pickSmartNextIndex,
+  popBackHistory,
+  pushBackHistory,
   recordTrackPlay,
   saveListeningHistory,
 } from './utils/smartShuffle';
@@ -327,6 +329,7 @@ export function App() {
   const [activeVideo, setActiveVideo] = useState<VideoWallpaperItem | null>(null);
   const [videoPinnedManual, setVideoPinnedManual] = useState(false);
   const [videosLoading, setVideosLoading] = useState(false);
+  const [videoWallpaperCovering, setVideoWallpaperCovering] = useState(false);
   const objectUrlsRef = useRef<string[]>([]);
   const localVideoUrlRef = useRef<string | null>(null);
   const ytStageRef = useRef<YouTubeStageHandle | null>(null);
@@ -350,9 +353,11 @@ export function App() {
   activeIdRef.current = activeId;
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const lastUiTimeRef = useRef(0);
   const lastRecordedTrackIdRef = useRef<string>('');
   const sessionPlayedIdsRef = useRef<Set<string>>(new Set());
   const recentArtistsRef = useRef<string[]>([]);
+  const playHistoryBackRef = useRef<string[]>([]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -646,33 +651,41 @@ export function App() {
       setActiveVideo(ownVideo);
     }
 
-    void searchMusicVideos(query, ctrl.signal)
-      .then((list) => {
-        if (ctrl.signal.aborted) return;
-        const enriched = list.map((v) =>
-          v.youtubeVideoId && !v.videoUrl
-            ? { ...v, videoUrl: `/api/video-stream?v=${encodeURIComponent(v.youtubeVideoId)}` }
-            : v,
-        );
-        const merged = ownVideo
-          ? [ownVideo, ...enriched.filter((v) => v.youtubeVideoId !== ownVideo.youtubeVideoId)]
-          : enriched;
-        setMatchedVideos(merged);
-        if (!ownVideo || failedVideoIdsRef.current[ownVideo.id]) {
-          const usable = merged.find((v) => !failedVideoIdsRef.current[v.id]) ?? null;
-          setActiveVideo(usable);
-        }
-      })
-      .catch(() => {
-        if (ownVideo && !ctrl.signal.aborted) {
-          setMatchedVideos((prev) => (prev.some((v) => v.id === ownVideo.id) ? prev : [ownVideo]));
-        }
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setVideosLoading(false);
-      });
+    // Defer alternate video search briefly so track audio & primary video get full network/CPU priority
+    const searchDelayMs = ownVideo ? 450 : 0;
+    const searchTimer = window.setTimeout(() => {
+      if (ctrl.signal.aborted) return;
+      void searchMusicVideos(query, ctrl.signal)
+        .then((list) => {
+          if (ctrl.signal.aborted) return;
+          const enriched = list.map((v) =>
+            v.youtubeVideoId && !v.videoUrl
+              ? { ...v, videoUrl: `/api/video-stream?v=${encodeURIComponent(v.youtubeVideoId)}` }
+              : v,
+          );
+          const merged = ownVideo
+            ? [ownVideo, ...enriched.filter((v) => v.youtubeVideoId !== ownVideo.youtubeVideoId)]
+            : enriched;
+          setMatchedVideos(merged);
+          if (!ownVideo || failedVideoIdsRef.current[ownVideo.id]) {
+            const usable = merged.find((v) => !failedVideoIdsRef.current[v.id]) ?? null;
+            setActiveVideo(usable);
+          }
+        })
+        .catch(() => {
+          if (ownVideo && !ctrl.signal.aborted) {
+            setMatchedVideos((prev) => (prev.some((v) => v.id === ownVideo.id) ? prev : [ownVideo]));
+          }
+        })
+        .finally(() => {
+          if (!ctrl.signal.aborted) setVideosLoading(false);
+        });
+    }, searchDelayMs);
 
-    return () => ctrl.abort();
+    return () => {
+      window.clearTimeout(searchTimer);
+      ctrl.abort();
+    };
   }, [hasTracks, activeTrack.id, activeTrack.artist, activeTrack.title, activeTrack.youtubeVideoId, activeTrack.coverUrl, settings.videoEnabled, settings.alwaysUseFallbackScene, settings.videoAutoMatch, videoPinnedManual]);
 
   // Auto-find synced lyrics in the background whenever the active track changes
@@ -682,27 +695,33 @@ export function App() {
     }
     const ctrl = new AbortController();
     const targetId = activeTrack.id;
-    void fetchLyricsCandidates(
-      {
-        id: activeTrack.id,
-        artist: activeTrack.artist,
-        title: activeTrack.title,
-        durationSec: activeTrack.durationSec,
-      },
-      ctrl.signal,
-    )
-      .then((candidates) => {
-        if (ctrl.signal.aborted || candidates.length === 0) return;
-        setTracks((prev) =>
-          prev.map((t) =>
-            t.id === targetId && t.lyrics.length === 0 ? { ...t, lyrics: candidates[0].lines } : t,
-          ),
-        );
-      })
-      .catch(() => {
-        // Silent background lookup; Lyrics overlay also retries if opened
-      });
-    return () => ctrl.abort();
+    const lyricsTimer = window.setTimeout(() => {
+      if (ctrl.signal.aborted) return;
+      void fetchLyricsCandidates(
+        {
+          id: activeTrack.id,
+          artist: activeTrack.artist,
+          title: activeTrack.title,
+          durationSec: activeTrack.durationSec,
+        },
+        ctrl.signal,
+      )
+        .then((candidates) => {
+          if (ctrl.signal.aborted || candidates.length === 0) return;
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === targetId && t.lyrics.length === 0 ? { ...t, lyrics: candidates[0].lines } : t,
+            ),
+          );
+        })
+        .catch(() => {
+          // Silent background lookup; Lyrics overlay also retries if opened
+        });
+    }, 450);
+    return () => {
+      window.clearTimeout(lyricsTimer);
+      ctrl.abort();
+    };
   }, [isRemoteMode, hasTracks, activeTrack.id, activeTrack.artist, activeTrack.title, activeTrack.durationSec, activeTrack.lyrics.length]);
 
   // Hydrate disk-persisted app state (prevents onboarding re-appearing across port/origin changes) & desktop settings
@@ -792,7 +811,15 @@ export function App() {
       const cur = activeTrackRef.current;
       if (!cur.youtubeVideoId || cur.youtubeVideoId !== ev.videoId) return;
       if (Number.isFinite(ev.currentTime)) {
-        setCurrentTime(ev.currentTime);
+        currentTimeRef.current = ev.currentTime;
+        // Throttle React state updates to ~4 Hz (progress bar & lyrics stay smooth while avoiding 15fps full-tree re-renders)
+        if (
+          Math.abs(ev.currentTime - lastUiTimeRef.current) >= 0.25 ||
+          ev.currentTime < lastUiTimeRef.current
+        ) {
+          lastUiTimeRef.current = ev.currentTime;
+          setCurrentTime(ev.currentTime);
+        }
       }
       if (Number.isFinite(ev.duration) && ev.duration > 10 && Math.abs(Math.round(ev.duration) - cur.durationSec) >= 2) {
         const rounded = Math.round(ev.duration);
@@ -1432,12 +1459,16 @@ export function App() {
   useEffect(() => {
     if (!isPlaying || usingDesktopYtAudio) return;
     const id = window.setInterval(() => {
-      if (usingYtAudioFallback && ytStageRef.current) {
-        setCurrentTime(ytStageRef.current.getCurrentTime());
-      } else {
-        setCurrentTime(audioEngine.getCurrentTime());
+      const nextTime =
+        usingYtAudioFallback && ytStageRef.current
+          ? ytStageRef.current.getCurrentTime()
+          : audioEngine.getCurrentTime();
+      currentTimeRef.current = nextTime;
+      if (Math.abs(nextTime - lastUiTimeRef.current) >= 0.2 || nextTime < lastUiTimeRef.current) {
+        lastUiTimeRef.current = nextTime;
+        setCurrentTime(nextTime);
       }
-    }, 150);
+    }, 250);
     return () => window.clearInterval(id);
   }, [isPlaying, usingYtAudioFallback, usingDesktopYtAudio]);
 
@@ -1537,15 +1568,20 @@ export function App() {
   );
 
   const selectAndPlay = useCallback(
-    (id: string, autoPlay = true, trackList?: Track[]) => {
+    (id: string, autoPlay = true, trackList?: Track[], options?: { recordBackHistory?: boolean }) => {
       const sourceTracks = trackList ?? tracks;
       const nextTrack = sourceTracks.find((t) => t.id === id);
       if (!nextTrack) return;
-      // Record completion/skip ratio for the track we are leaving so Smart Shuffle learns skips vs full listens
+      // Record completion/skip ratio and back-navigation history for the track we are leaving
       const leaving = activeTrackRef.current;
-      if (leaving && leaving.id !== IDLE_TRACK.id && leaving.id !== id && leaving.durationSec > 0 && currentTimeRef.current > 1) {
-        const ratio = Math.max(0, Math.min(1, currentTimeRef.current / leaving.durationSec));
-        setListeningHistory((prev) => recordTrackPlay(prev, leaving, ratio));
+      if (leaving && leaving.id !== IDLE_TRACK.id && leaving.id !== id) {
+        if (options?.recordBackHistory !== false) {
+          playHistoryBackRef.current = pushBackHistory(playHistoryBackRef.current, leaving.id);
+        }
+        if (leaving.durationSec > 0 && currentTimeRef.current > 1) {
+          const ratio = Math.max(0, Math.min(1, currentTimeRef.current / leaving.durationSec));
+          setListeningHistory((prev) => recordTrackPlay(prev, leaving, ratio));
+        }
       }
       resolveAbortRef.current?.abort();
       activeIdRef.current = id;
@@ -1553,6 +1589,7 @@ export function App() {
       setYtAudioFallbackId(null);
       setDesktopYtFailedId(null);
       const startSec = settings.startAt15s && nextTrack.durationSec > 45 ? 15 : 0;
+      lastUiTimeRef.current = startSec;
       setCurrentTime(startSec);
       if (startTrackPlayback(nextTrack, startSec, autoPlay)) {
         setVideoPinnedManual(false);
@@ -1604,12 +1641,21 @@ export function App() {
       } else {
         audioEngine.seek(0);
       }
+      lastUiTimeRef.current = 0;
       setCurrentTime(0);
       return;
     }
+    if (settings.shuffle) {
+      const { prevId, nextStack } = popBackHistory(playHistoryBackRef.current, tracks, activeIdRef.current);
+      playHistoryBackRef.current = nextStack;
+      if (prevId) {
+        selectAndPlay(prevId, true, undefined, { recordBackHistory: false });
+        return;
+      }
+    }
     const prevIdx = (activeIndex - 1 + tracks.length) % tracks.length;
-    selectAndPlay(tracks[prevIdx].id, true);
-  }, [tracks, activeIndex, selectAndPlay, usingYtAudioFallback, usingDesktopYtAudio]);
+    selectAndPlay(tracks[prevIdx].id, true, undefined, { recordBackHistory: false });
+  }, [tracks, activeIndex, settings.shuffle, selectAndPlay, usingYtAudioFallback, usingDesktopYtAudio]);
 
   const handleTrackEnded = useCallback(() => {
     if (activeTrack.id !== IDLE_TRACK.id) {
@@ -1722,6 +1768,7 @@ export function App() {
       } else {
         audioEngine.seek(sec);
       }
+      lastUiTimeRef.current = sec;
       setCurrentTime(sec);
     },
     [usingYtAudioFallback, usingDesktopYtAudio],
@@ -3010,6 +3057,9 @@ export function App() {
     smartFetchInFlightRef.current = false;
     lastSmartSeedRef.current = '';
     lastRecordedTrackIdRef.current = '';
+    playHistoryBackRef.current = [];
+    sessionPlayedIdsRef.current.clear();
+    recentArtistsRef.current = [];
     setSmartLoading(false);
     updateSettings({ smartShuffle: false });
     audioEngine.stop();
@@ -3276,6 +3326,7 @@ export function App() {
         fallbackScene={settings.fallbackScene}
         isPlaying={isPlaying}
         optimized={settings.optimizedMode}
+        paused={videoWallpaperCovering && settings.videoEnabled && !settings.alwaysUseFallbackScene}
         getMetrics={getMetrics}
       />
 
@@ -3293,6 +3344,7 @@ export function App() {
               ? currentTime
               : undefined
           }
+          onReadyChange={setVideoWallpaperCovering}
         />
       )}
 
@@ -3386,7 +3438,11 @@ export function App() {
           isStaticHint={isStaticVideoHint}
           getMetrics={getMetrics}
           onVideoElement={handleVideoElement}
-          onVideoFailed={handleBackdropVideoFailed}
+          onVideoReady={() => setVideoWallpaperCovering(true)}
+          onVideoFailed={() => {
+            setVideoWallpaperCovering(false);
+            handleBackdropVideoFailed();
+          }}
         />
       )}
 

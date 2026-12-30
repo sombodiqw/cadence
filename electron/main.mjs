@@ -15,7 +15,7 @@ import {
   Tray,
 } from 'electron';
 import { startCadenceServer } from '../server/standalone.mjs';
-import { createElectronYtAudioEngine } from './ytAudioEngine.mjs';
+import { createElectronYtAudioEngine, registerYouTubeLiteWebContents } from './ytAudioEngine.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ICON_PATH = path.resolve(__dirname, '..', 'build', 'icon.png');
@@ -919,6 +919,7 @@ if (!singleInstance) {
       if (contents.getType() !== 'webview') return;
       contents.setAudioMuted(true);
       contents.setUserAgent(getChromeUserAgent());
+      registerYouTubeLiteWebContents(contents);
       contents.setWindowOpenHandler(() => ({ action: 'deny' }));
       contents.on('will-navigate', (ev, navUrl) => {
         try {

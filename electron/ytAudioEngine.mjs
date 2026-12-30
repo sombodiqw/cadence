@@ -1,7 +1,74 @@
 import { BrowserWindow, session } from 'electron';
 
-const CLEAN_CHROME_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+function getCleanChromeUa() {
+  const chromeVersion = process.versions.chrome || '134.0.0.0';
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion} Safari/537.36`;
+}
+
+// Per-session webContentsId registry so only hidden audio / wallpaper YouTube players
+// strip comments, sidebar recommendations, thumbnails, avatars, and ad/telemetry bloat.
+const liteSessionState = new WeakMap();
+
+const BLOCKED_HOSTS_SUBSTR = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.com',
+  'i.ytimg.com',
+  'yt3.ggpht.com',
+  'yt3.googleusercontent.com',
+];
+
+const BLOCKED_PATH_SUBSTR = [
+  '/pagead/',
+  '/api/stats/',
+  '/ptracking',
+  '/youtubei/v1/log_event',
+  '/youtubei/v1/next',
+  '/youtubei/v1/browse',
+  '/youtubei/v1/guide',
+  '/youtubei/v1/account/account_menu',
+  'play.google.com/log',
+];
+
+function shouldBlockYouTubeBloat(url) {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  // Never block actual media chunks, player JS, watch page, or player API
+  if (lower.includes('googlevideo.com') || lower.includes('/youtubei/v1/player')) return false;
+  for (let i = 0; i < BLOCKED_HOSTS_SUBSTR.length; i++) {
+    if (lower.includes(BLOCKED_HOSTS_SUBSTR[i])) return true;
+  }
+  for (let i = 0; i < BLOCKED_PATH_SUBSTR.length; i++) {
+    if (lower.includes(BLOCKED_PATH_SUBSTR[i])) return true;
+  }
+  return false;
+}
+
+export function registerYouTubeLiteWebContents(webContents) {
+  if (!webContents || webContents.isDestroyed()) return;
+  const ses = webContents.session;
+  if (!ses) return;
+
+  let ids = liteSessionState.get(ses);
+  if (!ids) {
+    ids = new Set();
+    liteSessionState.set(ses, ids);
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      if (details.webContentsId && ids.has(details.webContentsId) && shouldBlockYouTubeBloat(details.url)) {
+        callback({ cancel: true });
+        return;
+      }
+      callback({});
+    });
+  }
+
+  const wcId = webContents.id;
+  ids.add(wcId);
+  webContents.once('destroyed', () => {
+    ids.delete(wcId);
+  });
+}
 
 const DSP_INJECT_SCRIPT = `(() => {
   if (window.__cadenceYtDspInstalled) return true;
@@ -180,6 +247,19 @@ const DSP_INJECT_SCRIPT = `(() => {
     } catch {}
   }
 
+  function forceLowestVideoQuality() {
+    try {
+      const player = document.getElementById('movie_player');
+      if (!player) return;
+      if (typeof player.setPlaybackQualityRange === 'function') {
+        player.setPlaybackQualityRange('tiny', 'tiny');
+      }
+      if (typeof player.setPlaybackQuality === 'function') {
+        player.setPlaybackQuality('tiny');
+      }
+    } catch {}
+  }
+
   function tickAdGuard() {
     const adActive = Boolean(document.querySelector('.ad-showing, .ad-interrupting'));
     const v = document.querySelector('video');
@@ -252,6 +332,7 @@ const DSP_INJECT_SCRIPT = `(() => {
           player.loadVideoById({ videoId, startSeconds: state.startSec });
           if (typeof player.pauseVideo === 'function') player.pauseVideo();
         }
+        forceLowestVideoQuality();
         return true;
       } catch {
         return false;
@@ -281,15 +362,24 @@ const DSP_INJECT_SCRIPT = `(() => {
         try { v.currentTime = Math.max(0, sec); } catch {}
       }
     },
-    poll() {
-      const errEl = document.querySelector('.ytp-error-content-wrap-reason, yt-playability-error-supported-renderers');
-      if (errEl && errEl.offsetParent !== null && errEl.textContent && errEl.textContent.trim().length > 0) {
-        return { blocked: true, message: errEl.textContent.trim().slice(0, 140) };
+    poll(needSpectrum = true) {
+      const inLoadGrace = Date.now() < state.loadGraceUntil;
+      if (!inLoadGrace) {
+        const errEl = document.querySelector('.ytp-error-content-wrap-reason, yt-playability-error-supported-renderers');
+        if (errEl && errEl.textContent && errEl.textContent.trim().length > 0) {
+          const rect = errEl.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            return { blocked: true, message: errEl.textContent.trim().slice(0, 140) };
+          }
+        }
       }
 
       const videos = Array.from(document.querySelectorAll('video'));
       const v = videos.find((el) => el.classList.contains('html5-main-video')) || videos[0] || null;
       if (!v) return null;
+      if (!inLoadGrace && v.error) {
+        return { blocked: true, message: 'YouTube media stream error' };
+      }
       // Pause any stray secondary video elements (hover previews, miniplayer)
       for (const other of videos) {
         if (other !== v && !other.paused) {
@@ -317,6 +407,7 @@ const DSP_INJECT_SCRIPT = `(() => {
       } catch {}
 
       attachVideo(v);
+      forceLowestVideoQuality();
       const isAd = tickAdGuard();
       if (isAd) {
         return { isAd: true, readyToUnmute: false, currentTime: 0, duration: 0, paused: false, ended: false };
@@ -335,10 +426,9 @@ const DSP_INJECT_SCRIPT = `(() => {
         }
         const canUnmute =
           !v.paused &&
-          v.readyState >= 3 &&
+          v.readyState >= 2 &&
           (state.startSec === 0 || state.appliedStart) &&
-          Number.isFinite(v.currentTime) &&
-          v.currentTime > 0.02;
+          Number.isFinite(v.currentTime);
         if (canUnmute && !state.readyToUnmute) {
           state.readyToUnmute = true;
           v.muted = false;
@@ -364,7 +454,7 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       let bass = 0, mid = 0, treble = 0, energy = 0, peak = false;
       let binsOut = [];
-      if (!v.paused && state.analyser) {
+      if (needSpectrum && !v.paused && state.analyser) {
         state.analyser.getByteFrequencyData(state.bins);
         const avg = (a, b) => {
           let s = 0;
@@ -389,6 +479,8 @@ const DSP_INJECT_SCRIPT = `(() => {
         for (let i = 0; i < 64; i++) {
           binsOut[i] = state.bins[i * 2] || 0;
         }
+      } else if (!needSpectrum) {
+        // Window is hidden/minimized: skip FFT work completely
       } else {
         state.smoothBass *= 0.82;
         state.smoothMid *= 0.82;
@@ -397,7 +489,6 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
       const cur = Number.isFinite(v.currentTime) ? v.currentTime : 0;
-      const inLoadGrace = Date.now() < state.loadGraceUntil;
       const ended = !inLoadGrace && Boolean(v.ended || (dur > 10 && cur >= dur - 0.35 && v.paused));
       let fireEnded = false;
       if (ended && !state.endedSent && state.wantPlaying) {
@@ -429,6 +520,8 @@ export function createElectronYtAudioEngine(getMainWindow) {
   let loadToken = 0;
   let loadStartedAt = 0;
   let gotProgress = false;
+  let retriedCurrentLoad = false;
+  let nudgedPlay = false;
   let dspSyncInFlight = false;
   let dspSyncPending = false;
   let dspState = {
@@ -472,8 +565,9 @@ export function createElectronYtAudioEngine(getMainWindow) {
 
     audioWin = new BrowserWindow({
       show: false,
-      width: 480,
-      height: 270,
+      paintWhenInitiallyHidden: false,
+      width: 160,
+      height: 90,
       webPreferences: {
         session: ses,
         contextIsolation: false,
@@ -481,7 +575,8 @@ export function createElectronYtAudioEngine(getMainWindow) {
         backgroundThrottling: false,
       },
     });
-    audioWin.webContents.setUserAgent(CLEAN_CHROME_UA);
+    audioWin.webContents.setUserAgent(getCleanChromeUa());
+    registerYouTubeLiteWebContents(audioWin.webContents);
     audioWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     audioWin.webContents.on('will-navigate', (event, url) => {
       if (navigatingToVideoId === '__blank__' && url === 'about:blank') {
@@ -514,25 +609,57 @@ export function createElectronYtAudioEngine(getMainWindow) {
 
   function stopPolling() {
     if (pollTimer) {
-      clearInterval(pollTimer);
+      clearTimeout(pollTimer);
       pollTimer = null;
     }
   }
 
+  function isMainWindowVisible() {
+    const win = getMainWindow?.();
+    return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
+  }
+
   function startPolling() {
     stopPolling();
-    pollTimer = setInterval(async () => {
-      if (pollInFlight || !audioWin || audioWin.isDestroyed() || !activeVideoId) return;
+    const runPoll = async () => {
+      pollTimer = null;
+      if (!audioWin || audioWin.isDestroyed() || !activeVideoId) return;
+
+      const mainVisible = isMainWindowVisible();
+      const needSpectrum = mainVisible && dspState.wantPlaying;
+      const nextDelay = needSpectrum ? 95 : 450;
+
+      if (pollInFlight) {
+        pollTimer = setTimeout(runPoll, nextDelay);
+        return;
+      }
+
       pollInFlight = true;
       const polledToken = loadToken;
       const polledVideoId = activeVideoId;
+      let shouldContinue = true;
       try {
         const res = await audioWin.webContents.executeJavaScript(
-          'window.__cadenceYtCmd ? window.__cadenceYtCmd.poll() : null',
+          `window.__cadenceYtCmd ? window.__cadenceYtCmd.poll(${needSpectrum ? 'true' : 'false'}) : null`,
           true,
         );
-        if (polledToken !== loadToken || polledVideoId !== activeVideoId) return;
+        if (polledToken !== loadToken || polledVideoId !== activeVideoId) {
+          shouldContinue = false;
+          return;
+        }
         if (res?.blocked) {
+          if (!retriedCurrentLoad) {
+            retriedCurrentLoad = true;
+            loadStartedAt = Date.now();
+            await audioWin.webContents
+              .executeJavaScript(
+                `window.__cadenceYtCmd?.loadVideo(${JSON.stringify(polledVideoId)}, ${dspState.startSec}, ${Boolean(dspState.wantPlaying)})`,
+                true,
+              )
+              .catch(() => {});
+            return;
+          }
+          shouldContinue = false;
           await stop();
           sendToMain('desktop:yt-audio-error', {
             videoId: polledVideoId,
@@ -541,7 +668,8 @@ export function createElectronYtAudioEngine(getMainWindow) {
           return;
         }
         if (!res) {
-          if (dspState.wantPlaying && !gotProgress && loadStartedAt > 0 && Date.now() - loadStartedAt > 10_000) {
+          if (dspState.wantPlaying && !gotProgress && loadStartedAt > 0 && Date.now() - loadStartedAt > 18_000) {
+            shouldContinue = false;
             await stop();
             sendToMain('desktop:yt-audio-error', {
               videoId: polledVideoId,
@@ -555,21 +683,39 @@ export function createElectronYtAudioEngine(getMainWindow) {
           return;
         }
         if (res.isAd) {
+          loadStartedAt = Date.now();
           audioWin.webContents.setAudioMuted(true);
           return;
         }
         if (dspState.wantPlaying && res.readyToUnmute && audioWin.webContents.isAudioMuted()) {
           audioWin.webContents.setAudioMuted(false);
         }
-        if (!res.isAd) {
-          if (res.duration > 0 && !res.paused && res.currentTime > 0.05) {
-            gotProgress = true;
-          } else if (
-            dspState.wantPlaying &&
-            !gotProgress &&
-            loadStartedAt > 0 &&
-            Date.now() - loadStartedAt > 10_000
-          ) {
+        if (res.duration > 0 && !res.paused && res.currentTime > 0.05) {
+          gotProgress = true;
+        } else if (dspState.wantPlaying && !gotProgress && loadStartedAt > 0) {
+          const waitedMs = Date.now() - loadStartedAt;
+          if (waitedMs > 5_000 && !nudgedPlay) {
+            nudgedPlay = true;
+            void audioWin.webContents
+              .executeJavaScript(
+                'document.getElementById("movie_player")?.playVideo?.(); window.__cadenceYtCmd?.play();',
+                true,
+              )
+              .catch(() => {});
+          } else if (waitedMs > 18_000) {
+            if (!retriedCurrentLoad) {
+              retriedCurrentLoad = true;
+              nudgedPlay = false;
+              loadStartedAt = Date.now();
+              await audioWin.webContents
+                .executeJavaScript(
+                  `window.__cadenceYtCmd?.loadVideo(${JSON.stringify(polledVideoId)}, ${dspState.startSec}, true)`,
+                  true,
+                )
+                .catch(() => {});
+              return;
+            }
+            shouldContinue = false;
             await stop();
             sendToMain('desktop:yt-audio-error', {
               videoId: polledVideoId,
@@ -577,21 +723,26 @@ export function createElectronYtAudioEngine(getMainWindow) {
             });
             return;
           }
-          sendToMain('desktop:yt-audio-state', {
-            videoId: polledVideoId,
-            currentTime: res.currentTime,
-            duration: res.duration,
-            paused: res.paused,
-            metrics: res.metrics,
-            bins: res.bins,
-          });
         }
+        sendToMain('desktop:yt-audio-state', {
+          videoId: polledVideoId,
+          currentTime: res.currentTime,
+          duration: res.duration,
+          paused: res.paused,
+          metrics: needSpectrum ? res.metrics : undefined,
+          bins: needSpectrum ? res.bins : undefined,
+        });
       } catch {
         // Page may be mid-navigation
       } finally {
         pollInFlight = false;
+        if (shouldContinue && polledToken === loadToken && polledVideoId === activeVideoId && audioWin && !audioWin.isDestroyed()) {
+          pollTimer = setTimeout(runPoll, nextDelay);
+        }
       }
-    }, 65);
+    };
+
+    pollTimer = setTimeout(runPoll, 60);
   }
 
   async function syncDspToPage() {
@@ -626,6 +777,8 @@ export function createElectronYtAudioEngine(getMainWindow) {
     activeVideoId = cleanId;
     loadStartedAt = Date.now();
     gotProgress = false;
+    retriedCurrentLoad = false;
+    nudgedPlay = false;
     dspState = {
       ...dspState,
       expectedVideoId: cleanId,
@@ -666,6 +819,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
     if (token !== loadToken || !audioWin || audioWin.isDestroyed()) return { ok: false };
 
     if (switchedInPlace) {
+      loadStartedAt = Date.now();
       await syncDspToPage();
       startPolling();
       return { ok: true };
@@ -716,6 +870,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
       } else {
         await win.webContents.executeJavaScript('window.__cadenceYtCmd?.pause();', true);
       }
+      loadStartedAt = Date.now();
       startPolling();
       return { ok: true };
     } catch (err) {

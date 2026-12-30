@@ -6,6 +6,8 @@ import {
   getTopSeedArtists,
   ListeningHistoryEntry,
   pickSmartNextIndex,
+  popBackHistory,
+  pushBackHistory,
   recordTrackPlay,
 } from './smartShuffle';
 
@@ -228,5 +230,37 @@ describe('smartShuffle utilities', () => {
 
     // Must prefer Artist B (liked, unplayed, different artist) over same Artist A, skipped Artist, and already-played t4
     expect(nextIdx).toBe(3);
+  });
+
+  it('tracks shuffle back-navigation history in exact reverse play order and skips removed tracks', () => {
+    const queue: Track[] = [
+      makeTrack({ id: 't1', title: 'First' }),
+      makeTrack({ id: 't2', title: 'Second' }),
+      makeTrack({ id: 't3', title: 'Third' }),
+      makeTrack({ id: 't4', title: 'Fourth' }),
+    ];
+
+    let stack: string[] = [];
+    stack = pushBackHistory(stack, IDLE_TRACK.id);
+    expect(stack).toEqual([]);
+
+    // Played t1 -> t4 -> t2 (duplicate consecutive pushes ignored)
+    stack = pushBackHistory(stack, 't1');
+    stack = pushBackHistory(stack, 't1');
+    stack = pushBackHistory(stack, 't4');
+    stack = pushBackHistory(stack, 't-removed');
+    expect(stack).toEqual(['t1', 't4', 't-removed']);
+
+    // Pressing Back from t2 skips t-removed and returns t4, then t1
+    const firstBack = popBackHistory(stack, queue, 't2');
+    expect(firstBack.prevId).toBe('t4');
+    expect(firstBack.nextStack).toEqual(['t1']);
+
+    const secondBack = popBackHistory(firstBack.nextStack, queue, 't4');
+    expect(secondBack.prevId).toBe('t1');
+    expect(secondBack.nextStack).toEqual([]);
+
+    const emptyBack = popBackHistory(secondBack.nextStack, queue, 't1');
+    expect(emptyBack.prevId).toBeNull();
   });
 });

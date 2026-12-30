@@ -379,7 +379,11 @@ export function VideoBackdrop({
     };
 
     const tick = (ts: number) => {
-      if (ts - lastTs < 20) {
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = 0;
+        return;
+      }
+      if (ts - lastTs < 32) {
         rafId = requestAnimationFrame(tick);
         return;
       }
@@ -513,10 +517,26 @@ export function VideoBackdrop({
       rafId = requestAnimationFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastTs = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      rafId = requestAnimationFrame(tick);
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      cancelAnimationFrame(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener('resize', resize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [fxActive, videoFxStyle, accentHex, secondaryHex, isPlaying]);
 

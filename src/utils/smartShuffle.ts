@@ -360,6 +360,39 @@ export function pickSmartNextIndex(
   return topBand[Math.floor(rng() * topBand.length)].idx;
 }
 
+/**
+ * Push the track we are leaving onto the back-navigation stack (used by Shuffle + Previous).
+ */
+export function pushBackHistory(stack: string[], leavingId: string, maxSize = 100): string[] {
+  if (!leavingId || leavingId === '__idle__') return stack;
+  if (stack[stack.length - 1] === leavingId) return stack;
+  const next = [...stack, leavingId];
+  return next.length > maxSize ? next.slice(next.length - maxSize) : next;
+}
+
+/**
+ * Pop the most recent playable track ID from the back-navigation stack that still exists in the queue
+ * and is not the currently playing track.
+ */
+export function popBackHistory(
+  stack: string[],
+  tracks: Track[],
+  activeId: string,
+): { prevId: string | null; nextStack: string[] } {
+  if (stack.length === 0 || tracks.length === 0) {
+    return { prevId: null, nextStack: stack };
+  }
+  const validIds = new Set(tracks.map((t) => t.id));
+  const nextStack = stack.slice();
+  while (nextStack.length > 0) {
+    const candidate = nextStack.pop()!;
+    if (candidate !== activeId && validIds.has(candidate)) {
+      return { prevId: candidate, nextStack };
+    }
+  }
+  return { prevId: null, nextStack };
+}
+
 export async function fetchSmartNextTracks(params: {
   currentTrack?: Track | null;
   history: ListeningHistoryEntry[];

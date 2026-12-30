@@ -956,9 +956,14 @@ export function EdgeLightCanvas(props: Props) {
     };
 
     const drawFrame = (ts: number) => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        runningRef.current = false;
+        return;
+      }
       const p = propsRef.current;
       const rawDt = (ts - lastTs) / 1000;
-      if (p.optimized && rawDt < 0.032) {
+      const minStep = p.optimized ? 0.032 : 0.022;
+      if (rawDt < minStep) {
         rafRef.current = requestAnimationFrame(drawFrame);
         return;
       }
@@ -2683,6 +2688,7 @@ export function EdgeLightCanvas(props: Props) {
 
     const kick = () => {
       if (runningRef.current) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
       runningRef.current = true;
       lastTs = performance.now();
       rafRef.current = requestAnimationFrame(drawFrame);
@@ -2694,14 +2700,25 @@ export function EdgeLightCanvas(props: Props) {
       kick();
     };
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        runningRef.current = false;
+        cancelAnimationFrame(rafRef.current);
+      } else {
+        kick();
+      }
+    };
+
     resize();
     kick();
     window.addEventListener('resize', handleResize);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       kickRef.current = null;
       runningRef.current = false;
       cancelAnimationFrame(rafRef.current);
       window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [props.optimized]);
 

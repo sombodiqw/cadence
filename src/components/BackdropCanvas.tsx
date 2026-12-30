@@ -7,6 +7,7 @@ interface Props {
   fallbackScene?: FallbackSceneId;
   isPlaying: boolean;
   optimized: boolean;
+  paused?: boolean;
   getMetrics: () => AudioMetrics;
 }
 
@@ -61,6 +62,7 @@ export function BackdropCanvas({
   fallbackScene = 'light-beams',
   isPlaying,
   optimized,
+  paused = false,
   getMetrics,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -78,7 +80,7 @@ export function BackdropCanvas({
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || paused) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -91,9 +93,9 @@ export function BackdropCanvas({
     let lastDraw = 0;
 
     const resize = () => {
-      const scale = optimized ? 0.45 : 0.78;
-      canvas.width = Math.max(320, Math.min(1440, Math.floor(window.innerWidth * scale)));
-      canvas.height = Math.max(200, Math.min(900, Math.floor(window.innerHeight * scale)));
+      const scale = optimized ? 0.38 : 0.6;
+      canvas.width = Math.max(320, Math.min(1200, Math.floor(window.innerWidth * scale)));
+      canvas.height = Math.max(200, Math.min(720, Math.floor(window.innerHeight * scale)));
     };
     const onResize = () => {
       resize();
@@ -598,7 +600,11 @@ export function BackdropCanvas({
     };
 
     const render = (ts: number) => {
-      const minFrameMs = optimized ? 33 : isPlaying ? 16 : 33;
+      if (typeof document !== 'undefined' && document.hidden) {
+        rafId = 0;
+        return;
+      }
+      const minFrameMs = optimized ? 42 : isPlaying ? 32 : 66;
       if (ts - lastDraw < minFrameMs) {
         rafId = requestAnimationFrame(render);
         return;
@@ -668,12 +674,28 @@ export function BackdropCanvas({
       rafId = requestAnimationFrame(render);
     };
 
-    rafId = requestAnimationFrame(render);
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', onResize);
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (!rafId) {
+        lastDraw = 0;
+        rafId = requestAnimationFrame(render);
+      }
     };
-  }, [accentHex, secondaryHex, c0, c1, c2, activeScene, isPlaying, optimized, getMetrics]);
+
+    if (typeof document === 'undefined' || !document.hidden) {
+      rafId = requestAnimationFrame(render);
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [accentHex, secondaryHex, c0, c1, c2, activeScene, isPlaying, optimized, paused, getMetrics]);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
