@@ -2,6 +2,22 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [2.1.1] - 2026-12-30
+
+### Changed & Optimized
+
+- **Major RAM & CPU Reduction (All Features & Visuals Preserved)**:
+  - Stripped YouTube page bloat (comments, sidebar recommendations, thumbnails, avatars, ads, and telemetry) on both the hidden audio engine and desktop wallpaper `<webview>`.
+  - Kept a single persistent `<webview>` for `ElectronYouTubeWallpaper` (switching videos in-place via `movie_player.loadVideoById()` instead of destroying/spawning a new Chromium process on every track) and capped wallpaper resolution to `720p` (`480p` when blurred).
+  - Forced minimal `tiny` (144p) video quality on the hidden audio window (full audio stream preserved) with a `160×90` surface and `paintWhenInitiallyHidden: false`.
+  - Paused `BackdropCanvas` when covered by an active video wallpaper and paused all canvas animation loops (`BackdropCanvas`, `EdgeLightCanvas`, `VideoBackdrop` FX) when hidden/minimized to tray.
+  - Throttled React `currentTime` state updates to ~4 Hz while keeping live FFT spectrum telemetry, and switched Electron audio polling to adaptive intervals (`95ms` active / `450ms` paused or minimized, skipping FFT when hidden).
+
+### Fixed
+
+- **YouTube ~10-Second Playback Error & Faster Track Startup**: Matched the YouTube audio engine User-Agent to Electron's real Chromium version (eliminating `sec-ch-ua` mismatches), fixed false 10s stall timeouts during loading/ads, lowered unmute threshold to `readyState >= 2`, added automatic error recovery in both audio and wallpaper players, and deferred secondary lyrics/alternate-video fetches by 450ms so audio starts first.
+- **Shuffle + Previous (Back) History**: Added a play-history stack (`pushBackHistory` / `popBackHistory`) so pressing Back while Shuffle is enabled returns to the previously played tracks in exact reverse order, while Next continues picking shuffled tracks.
+
 ## [2.1.0] - 2026-12-30
 
 ### Added
