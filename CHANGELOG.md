@@ -2,6 +2,20 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [1.2.2] - 2026-12-30
+
+### Added
+
+- **Transparent Mini Library Menu**: Added a frosted-transparent YouTube-style Library popover (`src/components/MiniLibraryPopover.tsx`) anchored to the header **Library** button for instant playlist playback, quick playlist creation, saving the current queue, and jumping to the full playlist/account manager.
+- **Header Clear Queue & Smart Shuffle Reset**: Added a one-click Clear Queue button in the top bar that stops playback, clears the queue, aborts in-flight Smart Shuffle fetches, and resets Smart Shuffle state.
+- **Music-Only YouTube Filter**: Added a shared filter (`server/musicFilter.mjs`) across YouTube search, watch-related recommendations, and Smart Shuffle to enforce song-length bounds and filter out news broadcasts, ads/commercials, full movies, trailers, podcasts, vlogs, and talk shows (diacritic-aware for Romanian & English).
+
+### Fixed
+
+- **Smart Shuffle Current-Queue Scoping**: Scoped Smart Shuffle strictly to the active playing track and current queue (querying same-artist and similar-artist vibe matches alongside YouTube Watch Related instead of unrelated global listening history), triggering only while actively playing in the current queue.
+- **Faster Seamless Track Startup & No Startup Noise**: Upgraded Electron's YouTube Audio Engine (`electron/ytAudioEngine.mjs`) to switch videos in-place via `movie_player.loadVideoById()` (~200–400ms instead of full page reloads), added a silent startup gate + 35ms fade-in (and 25ms anti-pop fade-in + pre-seek mute in `AudioEngine.ts`), and added background prefetching for the next track in the queue.
+- **Official Music Video Playback**: Routed Electron Desktop YouTube wallpapers directly to `<ElectronYouTubeWallpaper>` so official VEVO/label videos play without `/api/video-stream` 403s or embed `101/150` blocks, added `ANDROID_VR` InnerTube and `yt-dlp` MP4 video fallbacks for browser mode, ranked official music videos ahead of lyric/Topic uploads, and prevented manually selected official videos from being silently overridden.
+
 ## [1.2.1] - 2026-12-28
 
 ### Fixed

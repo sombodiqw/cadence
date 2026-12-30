@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Film, HelpCircle, Keyboard, ListMusic, Library, Maximize2, Minimize2, Palette, Search, Settings as SettingsIcon, Sparkles, Wifi, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Film, HelpCircle, Keyboard, ListMusic, Library, Maximize2, Minimize2, Palette, Search, Settings as SettingsIcon, Sparkles, Trash2, Wifi, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { audioEngine } from './audio/AudioEngine';
 import { BackdropCanvas } from './components/BackdropCanvas';
@@ -13,6 +13,7 @@ import { LiveDockBadge } from './components/LiveDockBadge';
 import { LyricsOverlay } from './components/LyricsOverlay';
 import { MobileRemoteView } from './components/MobileRemoteView';
 import { OnboardingModal } from './components/OnboardingModal';
+import { MiniLibraryPopover } from './components/MiniLibraryPopover';
 import { PlaylistsModal } from './components/PlaylistsModal';
 import { QuickGridPicker } from './components/QuickGridPicker';
 import { QueueSidebar } from './components/QueueSidebar';
@@ -262,6 +263,8 @@ export function App() {
   const [videoSwitcherOpen, setVideoSwitcherOpen] = useState(false);
   const [queueDrawerOpen, setQueueDrawerOpen] = useState(false);
   const [playlistsOpen, setPlaylistsOpen] = useState(false);
+  const [miniLibraryOpen, setMiniLibraryOpen] = useState(false);
+  const playlistsBtnRef = useRef<HTMLButtonElement | null>(null);
   const [playlistsTab, setPlaylistsTab] = useState<'playlists' | 'accounts'>('playlists');
   const [sourceMenuOpen, setSourceMenuOpen] = useState(false);
   const [gridPickerOpen, setGridPickerOpen] = useState(false);
@@ -334,6 +337,7 @@ export function App() {
     data: null,
   });
   const smartFetchInFlightRef = useRef(false);
+  const smartAbortRef = useRef<AbortController | null>(null);
   const lastSmartSeedRef = useRef<string>('');
   const lastActivityRef = useRef<number>(Date.now());
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -423,6 +427,49 @@ export function App() {
     if (settings.repeatMode === 'all') return tracks[0];
     return null;
   }, [tracks, activeIndex, settings.repeatMode]);
+
+  // Background prefetch for the upcoming track so Next/auto-advance starts seamlessly
+  useEffect(() => {
+    if (!nextTrack || nextTrack.id === IDLE_TRACK.id) return;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      if (!nextTrack.youtubeVideoId && !nextTrack.audioUrl && !nextTrack.synth) {
+        void fetch(
+          `/api/resolve-track?q=${encodeURIComponent(`${nextTrack.artist} ${nextTrack.title}`)}`,
+          { signal: ctrl.signal },
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: { track?: { youtubeVideoId?: string; coverUrl?: string; durationSec?: number } } | null) => {
+            if (ctrl.signal.aborted || !data?.track?.youtubeVideoId) return;
+            const ytId = data.track.youtubeVideoId;
+            setTracks((prev) =>
+              prev.map((t) =>
+                t.id === nextTrack.id && !t.youtubeVideoId
+                  ? {
+                      ...t,
+                      youtubeVideoId: ytId,
+                      coverUrl: t.coverUrl || data.track?.coverUrl || '',
+                      durationSec: data.track?.durationSec || t.durationSec,
+                    }
+                  : t,
+              ),
+            );
+            if (!isDesktop) {
+              void fetch(`/api/stream?videoId=${encodeURIComponent(ytId)}`, { signal: ctrl.signal }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      } else if (!isDesktop && nextTrack.youtubeVideoId) {
+        void fetch(`/api/stream?videoId=${encodeURIComponent(nextTrack.youtubeVideoId)}`, {
+          signal: ctrl.signal,
+        }).catch(() => {});
+      }
+    }, 1200);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [nextTrack?.id, nextTrack?.youtubeVideoId, nextTrack?.audioUrl, isDesktop]);
   const ui = getStrings(settings.language);
 
   const accentHex = resolveColorChoice(settings.accentColorChoice, activeTrack);
@@ -792,21 +839,36 @@ export function App() {
     setListeningHistory((prev) => recordTrackPlay(prev, activeTrack));
   }, [isPlaying, hasTracks, activeTrack]);
 
-  // Smart Shuffle: automatically link taste-matched next songs into the queue without user adding them
+  // Smart Shuffle: automatically link similar-vibe songs from the current playing track & queue
   const enqueueSmartPicks = useCallback(
-    async (options?: { force?: boolean; autoPlayFirst?: boolean; replaceSmartTail?: boolean }) => {
+    async (options?: {
+      force?: boolean;
+      autoPlayFirst?: boolean;
+      replaceSmartTail?: boolean;
+      allowEmptyRadio?: boolean;
+    }) => {
+      const seedTrack = hasTracks && activeTrack.id !== IDLE_TRACK.id ? activeTrack : null;
+      if (!seedTrack && !options?.allowEmptyRadio) {
+        if (options?.force) showToast('Play a song first to use Smart Shuffle');
+        return;
+      }
       if (smartFetchInFlightRef.current) return;
+      smartAbortRef.current?.abort();
+      const controller = new AbortController();
+      smartAbortRef.current = controller;
       smartFetchInFlightRef.current = true;
       setSmartLoading(true);
       try {
-        const seedTrack = hasTracks && activeTrack.id !== IDLE_TRACK.id ? activeTrack : null;
         const existingIds = tracks.map((t) => t.id);
         const picks = await fetchSmartNextTracks({
           currentTrack: seedTrack,
-          history: listeningHistory,
+          history: seedTrack ? [] : listeningHistory,
+          queueTracks: tracks,
           existingQueueIds: existingIds,
           limit: 5,
+          signal: controller.signal,
         });
+        if (controller.signal.aborted) return;
         if (picks.length === 0) {
           if (options?.force) showToast('No smart picks found right now — try searching a song first');
           return;
@@ -835,26 +897,30 @@ export function App() {
         } else if (options?.force) {
           showToast(`Linked ${picks.length} Smart Shuffle songs into queue`);
         }
-      } catch {
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
         lastSmartSeedRef.current = '';
         if (options?.force) showToast('Smart Shuffle unavailable offline');
       } finally {
-        smartFetchInFlightRef.current = false;
-        setSmartLoading(false);
+        if (smartAbortRef.current === controller) {
+          smartAbortRef.current = null;
+          smartFetchInFlightRef.current = false;
+          setSmartLoading(false);
+        }
       }
     },
     [hasTracks, activeTrack, tracks, listeningHistory, showToast],
   );
 
   useEffect(() => {
-    if (!settings.smartShuffle || !hasTracks || activeTrack.id === IDLE_TRACK.id) return;
+    if (!settings.smartShuffle || !hasTracks || !isPlaying || activeTrack.id === IDLE_TRACK.id) return;
     const remaining = activeIndex >= 0 ? tracks.length - 1 - activeIndex : 0;
     const seedKey = `${activeTrack.id}:${tracks.length}`;
     if (remaining < 3 && !smartFetchInFlightRef.current && lastSmartSeedRef.current !== seedKey) {
       lastSmartSeedRef.current = seedKey;
       void enqueueSmartPicks();
     }
-  }, [settings.smartShuffle, hasTracks, activeTrack.id, activeIndex, tracks.length, enqueueSmartPicks]);
+  }, [settings.smartShuffle, hasTracks, isPlaying, activeTrack.id, activeIndex, tracks.length, enqueueSmartPicks]);
 
   // 1-Click Private Account Sign-In & Sync (YouTube Music / Spotify private & Liked playlists)
   const handleSyncPrivateAccount = useCallback(
@@ -1484,11 +1550,7 @@ export function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (!hasTracks) {
-      if (listeningHistory.length > 0 && settings.smartShuffle) {
-        void enqueueSmartPicks({ force: true, autoPlayFirst: true });
-      } else {
-        setSearchOpen(true);
-      }
+      setSearchOpen(true);
       return;
     }
     if (usingDesktopYtAudio) {
@@ -1538,7 +1600,7 @@ export function App() {
         if (!ok) setIsPlaying(false);
       });
     }
-  }, [hasTracks, listeningHistory.length, settings.smartShuffle, settings.startAt15s, enqueueSmartPicks, isPlaying, usingYtAudioFallback, usingDesktopYtAudio, activeTrack, resolveAndPlayTrack]);
+  }, [hasTracks, settings.startAt15s, isPlaying, usingYtAudioFallback, usingDesktopYtAudio, activeTrack, resolveAndPlayTrack]);
 
   const handleSeek = useCallback(
     (sec: number) => {
@@ -2256,10 +2318,11 @@ export function App() {
     return audioEngine.getMetrics();
   }, [usingYtAudioFallback, isPlaying]);
 
-  // Direct HTML5 <video> stream (via /api/video-stream or local/iTunes MP4) is primary:
-  // zero YouTube "video unavailable" errors, zero captions, live pixel Ambilight & Parallax/Beams FX!
+  // Direct HTML5 <video> stream (local files, iTunes previews, or browser-mode YouTube stream).
+  // In Electron Desktop, YouTube wallpapers route straight to <ElectronYouTubeWallpaper> so official VEVO/label videos play immediately without /api/video-stream 403s or 101/150 embed blocks.
   const directBackdropVideo: VideoWallpaperItem | null = useMemo(() => {
     if (!settings.videoEnabled || settings.alwaysUseFallbackScene || !activeVideo) return null;
+    if (isDesktop && activeVideo.youtubeVideoId && activeVideo.source !== 'local') return null;
     if (failedVideoIds[activeVideo.id]) return null;
     if (activeVideo.videoUrl) return activeVideo;
     if (activeVideo.youtubeVideoId) {
@@ -2269,7 +2332,7 @@ export function App() {
       };
     }
     return null;
-  }, [settings.videoEnabled, settings.alwaysUseFallbackScene, activeVideo, failedVideoIds]);
+  }, [isDesktop, settings.videoEnabled, settings.alwaysUseFallbackScene, activeVideo, failedVideoIds]);
 
   const isStaticVideoHint = useMemo(() => {
     const albumOrTitle = `${activeTrack.album} ${activeTrack.title} ${activeVideo?.title ?? ''}`.toLowerCase();
@@ -2284,6 +2347,11 @@ export function App() {
     if (activeVideo.youtubeVideoId && !failedYtWallpaperIdsRef.current[failedId]) {
       return;
     }
+    // If the user manually pinned this video, don't silently hijack their selection onto another clip
+    if (videoPinnedManual) {
+      showToast('This video stream is blocked in browser — try Desktop app or pick another video');
+      return;
+    }
     const nextCandidate = matchedVideos.find(
       (v) =>
         v.id !== failedId &&
@@ -2294,18 +2362,24 @@ export function App() {
     } else {
       setActiveVideo(null);
     }
-  }, [activeVideo, matchedVideos]);
+  }, [activeVideo, matchedVideos, videoPinnedManual, showToast]);
 
-  // Engage muted YouTube wallpaper player when direct /api/video-stream fails (e.g. 403) so user-selected videos still play live
+  // Engage muted YouTube wallpaper player:
+  // - In Electron Desktop: ALWAYS use <ElectronYouTubeWallpaper> directly for YouTube videos (plays official VEVO/label videos natively).
+  // - In Browser mode: engage muted YouTube iframe fallback when direct /api/video-stream fails.
   const ytWallpaperVideoId = useMemo(() => {
     if (usingYtAudioFallback) return null;
     if (!settings.videoEnabled || settings.alwaysUseFallbackScene || !activeVideo?.youtubeVideoId) {
       return null;
     }
+    if (isDesktop) {
+      return activeVideo.youtubeVideoId;
+    }
     if (!failedVideoIds[activeVideo.id]) return null;
     if (failedYtWallpaperIds[activeVideo.id]) return null;
     return activeVideo.youtubeVideoId;
   }, [
+    isDesktop,
     usingYtAudioFallback,
     settings.videoEnabled,
     settings.alwaysUseFallbackScene,
@@ -2734,6 +2808,13 @@ export function App() {
 
   const handleClearQueue = useCallback(() => {
     resolveAbortRef.current?.abort();
+    smartAbortRef.current?.abort();
+    smartAbortRef.current = null;
+    smartFetchInFlightRef.current = false;
+    lastSmartSeedRef.current = '';
+    lastRecordedTrackIdRef.current = '';
+    setSmartLoading(false);
+    updateSettings({ smartShuffle: false });
     audioEngine.stop();
     ytStageRef.current?.pause();
     if (isDesktop) {
@@ -2754,21 +2835,31 @@ export function App() {
     setMatchedVideos([]);
     setYtAudioFallbackId(null);
     setDesktopYtFailedId(null);
-    showToast('Queue cleared');
-  }, [isDesktop, showToast]);
+    showToast('Queue cleared & Smart Shuffle reset');
+  }, [isDesktop, showToast, updateSettings]);
 
   const handleToggleSmartShuffle = useCallback(() => {
     const next = !settings.smartShuffle;
     updateSettings({ smartShuffle: next });
-    showToast(next ? 'Smart Shuffle on — auto-queuing similar songs' : 'Smart Shuffle off');
-    if (next) {
-      lastSmartSeedRef.current = '';
-      const remaining = activeIndex >= 0 ? tracks.length - 1 - activeIndex : 0;
-      if (hasTracks && remaining < 3) {
-        void enqueueSmartPicks();
-      }
+    lastSmartSeedRef.current = '';
+    if (!next) {
+      smartAbortRef.current?.abort();
+      smartAbortRef.current = null;
+      smartFetchInFlightRef.current = false;
+      setSmartLoading(false);
+      setTracks((prev) => {
+        const curIdx = prev.findIndex((t) => t.id === activeIdRef.current);
+        return prev.filter((t, idx) => idx <= curIdx || t.addedBy !== 'smart-shuffle');
+      });
+      showToast('Smart Shuffle off & reset');
+      return;
     }
-  }, [settings.smartShuffle, updateSettings, showToast, activeIndex, tracks.length, hasTracks, enqueueSmartPicks]);
+    showToast('Smart Shuffle on — matching current song vibe');
+    const remaining = activeIndex >= 0 ? tracks.length - 1 - activeIndex : 0;
+    if (hasTracks && isPlaying && remaining < 3) {
+      void enqueueSmartPicks();
+    }
+  }, [settings.smartShuffle, updateSettings, showToast, activeIndex, tracks.length, hasTracks, isPlaying, enqueueSmartPicks]);
 
   const recentTracksFromHistory: Track[] = useMemo(() => {
     return listeningHistory.slice(0, 6).map((h) => ({
@@ -3045,6 +3136,11 @@ export function App() {
               if (failedId) {
                 setFailedYtWallpaperIds((prev) => (prev[failedId] ? prev : { ...prev, [failedId]: true }));
               }
+              // Respect manually pinned video instead of silently jumping to an unofficial lyric upload
+              if (videoPinnedManual) {
+                showToast('Official video blocked from browser embed — use Desktop app or pick another video');
+                return;
+              }
               const nextCandidate = matchedVideos.find(
                 (v) =>
                   v.id !== failedId &&
@@ -3202,17 +3298,17 @@ export function App() {
             </button>
 
             <button
+              ref={playlistsBtnRef}
               type="button"
-              onClick={() => {
-                setPlaylistsTab('playlists');
-                setPlaylistsOpen(true);
-              }}
-              title="Playlists & Connected Accounts (P)"
-              aria-label="Open playlists and connected accounts"
+              onClick={() => setMiniLibraryOpen((v) => !v)}
+              title="Library & Playlists (P for full manager)"
+              aria-label="Open mini library playlists menu"
+              aria-expanded={miniLibraryOpen}
+              style={miniLibraryOpen ? { borderColor: `${accentHex}77` } : undefined}
               className="glass-pill rounded-full px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-white/85 hover:text-white transition-colors shrink-0"
             >
               <Library className="h-3.5 w-3.5 shrink-0" style={{ color: accentHex }} />
-              {!settingsOpen && <span className="hidden md:inline">Playlists</span>}
+              {!settingsOpen && <span className="hidden md:inline">Library</span>}
               {connectedAccounts.length > 0 && (
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" title="Account connected" />
               )}
@@ -3247,6 +3343,18 @@ export function App() {
                 <Sparkles className="h-3 w-3 shrink-0 opacity-80" style={{ color: accentHex }} />
               )}
             </button>
+
+            {tracks.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearQueue}
+                title="Clear queue & reset Smart Shuffle"
+                aria-label="Clear queue and reset Smart Shuffle"
+                className="glass-pill rounded-full h-7 w-7 flex items-center justify-center text-white/75 hover:text-rose-300 transition-colors shrink-0"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -3352,7 +3460,9 @@ export function App() {
               setPlaylistsOpen(true);
             }}
             onImportFiles={handleImportFiles}
-            onStartSmartRadio={() => void enqueueSmartPicks({ force: true, autoPlayFirst: true })}
+            onStartSmartRadio={() =>
+              void enqueueSmartPicks({ force: true, autoPlayFirst: true, allowEmptyRadio: true })
+            }
           >
             <SkinClock settings={settings} clockColorHex={clockColorHex} />
           </EmptyStage>
@@ -3629,6 +3739,46 @@ export function App() {
           showToast(next ? 'Video wallpaper turned on' : 'Video wallpaper turned off');
         }}
         onClose={() => setVideoSwitcherOpen(false)}
+      />
+
+      <MiniLibraryPopover
+        open={miniLibraryOpen}
+        playlists={playlists}
+        currentQueue={tracks}
+        accentHex={accentHex}
+        anchorRef={playlistsBtnRef}
+        onPlayPlaylist={(pl) => handlePlayPlaylist(pl)}
+        onSaveQueue={(name) => {
+          setPlaylists((prev) => [
+            {
+              id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              name,
+              source: 'custom',
+              createdAt: Date.now(),
+              tracks,
+            },
+            ...prev,
+          ]);
+          showToast(`Saved queue as "${name}"`);
+        }}
+        onCreatePlaylist={(name) => {
+          setPlaylists((prev) => [
+            {
+              id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              name,
+              source: 'custom',
+              createdAt: Date.now(),
+              tracks: hasTracks ? [activeTrack] : [],
+            },
+            ...prev,
+          ]);
+          showToast(`Created playlist "${name}"`);
+        }}
+        onOpenFullLibrary={(tab = 'playlists') => {
+          setPlaylistsTab(tab);
+          setPlaylistsOpen(true);
+        }}
+        onClose={() => setMiniLibraryOpen(false)}
       />
 
       <PlaylistsModal

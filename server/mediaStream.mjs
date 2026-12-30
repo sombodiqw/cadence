@@ -1,11 +1,14 @@
 import { execFile } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
+import { isLikelyMusicVideo, scoreOfficialMusicVideo } from './musicFilter.mjs';
 
 const execFileAsync = promisify(execFile);
 
 const IOS_USER_AGENT =
   'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)';
+const ANDROID_VR_USER_AGENT =
+  'com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -141,13 +144,17 @@ function detectStaticTrack(videoDetails) {
   return false;
 }
 
-async function resolveWithYtDlp(videoId) {
+async function resolveWithYtDlp(videoId, mode = 'audio') {
   try {
+    const format =
+      mode === 'video'
+        ? 'bestvideo[ext=mp4][vcodec^=avc1][height<=1080]/bestvideo[ext=mp4][height<=1080]/best[ext=mp4]'
+        : 'bestaudio[ext=m4a]/bestaudio';
     const { stdout } = await execFileAsync(
       'yt-dlp',
       [
         '-f',
-        'bestaudio[ext=m4a]/bestaudio',
+        format,
         '-g',
         '--no-playlist',
         `https://www.youtube.com/watch?v=${videoId}`,
@@ -159,6 +166,9 @@ async function resolveWithYtDlp(videoId) {
       .map((line) => line.trim())
       .find((line) => /^https?:\/\//i.test(line));
     if (!firstUrl) return null;
+    if (mode === 'video') {
+      return { url: firstUrl, mimeType: 'video/mp4' };
+    }
     const isWebm = /mime=audio(?:%2F|\/)webm|\.webm/i.test(firstUrl);
     return {
       url: firstUrl,
@@ -265,11 +275,76 @@ export async function resolveYouTubeStreams(videoId, options = {}) {
     // Fall through to yt-dlp fallback
   }
 
-  if (!audioUrl && !options.skipYtDlp) {
-    const fallback = await resolveWithYtDlp(id);
-    if (fallback) {
-      audioUrl = fallback.url;
-      audioMime = fallback.mimeType;
+  // Fallback InnerTube client (ANDROID_VR) when IOS omits direct video/audio URLs on official VEVO/label clips
+  if (!videoUrl || !audioUrl) {
+    try {
+      const vrRes = await fetchImpl('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': ANDROID_VR_USER_AGENT,
+          'X-YouTube-Client-Name': '28',
+          'X-YouTube-Client-Version': '1.60.19',
+        },
+        body: JSON.stringify({
+          videoId: id,
+          context: {
+            client: {
+              clientName: 'ANDROID_VR',
+              clientVersion: '1.60.19',
+              deviceMake: 'Oculus',
+              deviceModel: 'Quest 3',
+              osName: 'Android',
+              osVersion: '12L',
+              hl: 'en',
+              gl: 'US',
+            },
+          },
+          contentCheckOk: true,
+          racyCheckOk: true,
+        }),
+      });
+      if (vrRes.ok) {
+        const vrData = await vrRes.json();
+        const vrStreaming = vrData?.streamingData || {};
+        if (!audioUrl) {
+          const bestAudio = pickBestAudioFormat(vrStreaming.adaptiveFormats, vrStreaming.formats);
+          if (bestAudio) {
+            audioUrl = bestAudio.url;
+            audioMime = bestAudio.mimeType;
+          }
+        }
+        if (!videoUrl) {
+          const bestVideo = pickBestVideoFormat(vrStreaming.adaptiveFormats, vrStreaming.formats);
+          if (bestVideo) {
+            videoUrl = bestVideo.url;
+            videoMime = bestVideo.mimeType;
+          }
+        }
+        if (!durationSec && vrData?.videoDetails?.lengthSeconds) {
+          const parsedLen = Number.parseInt(String(vrData.videoDetails.lengthSeconds), 10);
+          if (Number.isFinite(parsedLen) && parsedLen > 0) durationSec = parsedLen;
+        }
+      }
+    } catch {
+      // Fall through to yt-dlp fallback
+    }
+  }
+
+  if (!options.skipYtDlp) {
+    if (!audioUrl) {
+      const fallback = await resolveWithYtDlp(id, 'audio');
+      if (fallback) {
+        audioUrl = fallback.url;
+        audioMime = fallback.mimeType;
+      }
+    }
+    if (!videoUrl) {
+      const fallbackVid = await resolveWithYtDlp(id, 'video');
+      if (fallbackVid) {
+        videoUrl = fallbackVid.url;
+        videoMime = fallbackVid.mimeType;
+      }
     }
   }
 
@@ -711,11 +786,11 @@ async function searchYouTubeVideosRaw(query, limit = 8, fetchImpl = fetch) {
         if (!v?.videoId || seen.has(v.videoId)) continue;
         if (!v.lengthText?.simpleText) continue;
         const durationSec = parseDurationText(v.lengthText.simpleText);
-        if (durationSec < 25) continue;
-
-        seen.add(v.videoId);
         const rawTitle = v.title?.runs?.map((r) => r.text ?? '').join('') ?? 'Untitled';
         const channel = v.ownerText?.runs?.[0]?.text ?? 'YouTube';
+        if (!isLikelyMusicVideo(rawTitle, channel, durationSec)) continue;
+
+        seen.add(v.videoId);
         const cleaned = cleanLyricsMetadata({ artist: channel, title: rawTitle });
         const thumb = `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
 
@@ -727,6 +802,7 @@ async function searchYouTubeVideosRaw(query, limit = 8, fetchImpl = fetch) {
           posterUrl: `/api/thumb?url=${encodeURIComponent(thumb)}`,
           durationSec,
           source: 'youtube',
+          _officialScore: scoreOfficialMusicVideo(rawTitle, channel, query),
         });
 
         if (results.length >= limit) return results;
@@ -770,8 +846,8 @@ export async function searchMultiSourceVideos(query, options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
 
   const [ytOfficial, ytVisualizer, itunesVideos] = await Promise.all([
-    searchYouTubeVideosRaw(`${q} official video`, 8, fetchImpl),
-    searchYouTubeVideosRaw(`${q} visualizer`, 4, fetchImpl),
+    searchYouTubeVideosRaw(`${q} official music video`, 8, fetchImpl),
+    searchYouTubeVideosRaw(`${q} official video`, 6, fetchImpl),
     searchItunesMusicVideosRaw(q, 6, fetchImpl),
   ]);
 
@@ -782,6 +858,8 @@ export async function searchMultiSourceVideos(query, options = {}) {
     seenYt.add(item.youtubeVideoId);
     mergedYt.push(item);
   }
+  mergedYt.sort((a, b) => (b._officialScore ?? 0) - (a._officialScore ?? 0));
+  const cleanYt = mergedYt.slice(0, 10).map(({ _officialScore, ...rest }) => rest);
 
-  return [...mergedYt.slice(0, 10), ...itunesVideos];
+  return [...cleanYt, ...itunesVideos];
 }

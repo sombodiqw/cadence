@@ -12,6 +12,7 @@ import {
   proxyMediaRange,
   resolveYouTubeStreams,
 } from './mediaStream.mjs';
+import { isLikelyMusicVideo, scoreOfficialMusicVideo } from './musicFilter.mjs';
 import {
   clearProviderAuth,
   completeGoogleOAuthCallback,
@@ -453,5 +454,31 @@ describe('standalone server new endpoints', () => {
       host2?.req.destroy();
       await new Promise<void>((resolve) => handle.server.close(() => resolve()));
     }
+  });
+});
+
+describe('isLikelyMusicVideo', () => {
+  it('allows real songs and music videos while rejecting news, ads, movies, and podcasts', () => {
+    // Allowed songs / music videos
+    expect(isLikelyMusicVideo('Deftones - Sextape (Official Music Video)', 'Deftones', 241)).toBe(true);
+    expect(isLikelyMusicVideo('Ian - Gata De Actiune', 'Ian - Topic', 184, { strict: true })).toBe(true);
+    expect(isLikelyMusicVideo('The Weeknd - Blinding Lights (Official Audio)', 'TheWeekndVEVO', 202, { strict: true })).toBe(true);
+
+    // Rejected Romanian news, ads, movies, podcasts, trailers
+    expect(isLikelyMusicVideo('Știrile PRO TV de la ora 19:00', 'Știrile PRO TV', 240)).toBe(false);
+    expect(isLikelyMusicVideo('Breaking News: Alertă în România', 'Digi24', 180)).toBe(false);
+    expect(isLikelyMusicVideo('Reclamă nouă Emag 2026', 'eMAG', 60)).toBe(false);
+    expect(isLikelyMusicVideo('Interstellar Full Movie HD', 'Movie Central', 5400)).toBe(false);
+    expect(isLikelyMusicVideo('Dune Part Two Official Trailer', 'Warner Bros. Pictures', 165)).toBe(false);
+    expect(isLikelyMusicVideo('Podcast cu Mihai Bobonete - Episodul 42', 'Da Bravo', 420)).toBe(false);
+    expect(isLikelyMusicVideo('Short Ad Clip', 'Some Brand', 28)).toBe(false);
+  });
+
+  it('ranks official music videos well above lyric videos and static Topic uploads', () => {
+    const official = scoreOfficialMusicVideo('The Weeknd - Blinding Lights (Official Video)', 'TheWeekndVEVO');
+    const lyric = scoreOfficialMusicVideo('The Weeknd - Blinding Lights (Lyrics)', '7clouds');
+    const topic = scoreOfficialMusicVideo('Blinding Lights', 'The Weeknd - Topic');
+    expect(official).toBeGreaterThan(lyric);
+    expect(official).toBeGreaterThan(topic);
   });
 });

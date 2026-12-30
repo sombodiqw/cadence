@@ -38,6 +38,7 @@ const DSP_INJECT_SCRIPT = `(() => {
     startSec: 0,
     appliedStart: false,
     endedSent: false,
+    readyToUnmute: false,
     smoothBass: 0,
     smoothMid: 0,
     smoothTreble: 0,
@@ -74,7 +75,8 @@ const DSP_INJECT_SCRIPT = `(() => {
     if (state.dryGain) state.dryGain.gain.setTargetAtTime(1 - safeReverb * 0.25, t, 0.04);
     if (state.wetDelay) state.wetDelay.gain.setTargetAtTime(safeEcho, t, 0.04);
     if (state.masterGain) {
-      state.masterGain.gain.setTargetAtTime(state.muted ? 0 : Math.max(0, Math.min(1, safeVol)), t, 0.02);
+      const targetGain = state.muted || !state.readyToUnmute ? 0 : Math.max(0, Math.min(1, safeVol));
+      state.masterGain.gain.setTargetAtTime(targetGain, t, 0.02);
     }
     if (state.srcVideo) {
       try { state.srcVideo.playbackRate = Math.max(0.65, Math.min(1.45, safeSpeed)); } catch {}
@@ -137,6 +139,7 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       const panner = ctx.createStereoPanner();
       const masterGain = ctx.createGain();
+      masterGain.gain.value = 0;
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.48;
@@ -180,9 +183,12 @@ const DSP_INJECT_SCRIPT = `(() => {
     const adActive = Boolean(document.querySelector('.ad-showing, .ad-interrupting'));
     const v = document.querySelector('video');
     if (adActive && v) {
+      state.readyToUnmute = false;
       if (state.masterGain && state.ctx) {
-        state.masterGain.gain.setTargetAtTime(0, state.ctx.currentTime, 0.01);
+        state.masterGain.gain.cancelScheduledValues(state.ctx.currentTime);
+        state.masterGain.gain.setValueAtTime(0, state.ctx.currentTime);
       }
+      v.muted = true;
       const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
       if (skipBtn) skipBtn.click();
       if (Number.isFinite(v.duration) && v.duration > 0 && v.duration < 120) {
@@ -216,6 +222,38 @@ const DSP_INJECT_SCRIPT = `(() => {
       const v = document.querySelector('video');
       if (v) attachVideo(v);
       applyDspToNodes();
+    },
+    loadVideo(videoId, startSec, autoPlay) {
+      const player = document.getElementById('movie_player');
+      if (!player || typeof player.loadVideoById !== 'function') return false;
+      try {
+        state.expectedVideoId = videoId;
+        state.startSec = Math.max(0, Number(startSec) || 0);
+        state.appliedStart = state.startSec === 0;
+        state.endedSent = false;
+        state.wantPlaying = Boolean(autoPlay);
+        state.readyToUnmute = false;
+        if (state.masterGain && state.ctx) {
+          state.masterGain.gain.cancelScheduledValues(state.ctx.currentTime);
+          state.masterGain.gain.setValueAtTime(0, state.ctx.currentTime);
+        }
+        const v = document.querySelector('video');
+        if (v) {
+          v.muted = true;
+          v.pause();
+        }
+        if (autoPlay) {
+          player.loadVideoById({ videoId, startSeconds: state.startSec });
+        } else if (typeof player.cueVideoById === 'function') {
+          player.cueVideoById({ videoId, startSeconds: state.startSec });
+        } else {
+          player.loadVideoById({ videoId, startSeconds: state.startSec });
+          if (typeof player.pauseVideo === 'function') player.pauseVideo();
+        }
+        return true;
+      } catch {
+        return false;
+      }
     },
     play() {
       state.wantPlaying = true;
@@ -259,21 +297,24 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       // Guard against YouTube SPA autoplay navigating to a different video
       try {
-        const currentV = new URLSearchParams(window.location.search).get('v');
+        const player = document.getElementById('movie_player');
+        const playerVideoId =
+          player && typeof player.getVideoData === 'function' ? player.getVideoData()?.video_id : null;
+        const currentV = playerVideoId || new URLSearchParams(window.location.search).get('v');
         if (state.expectedVideoId && currentV && currentV !== state.expectedVideoId) {
           v.pause();
           if (!state.endedSent && state.wantPlaying) {
             state.endedSent = true;
-            return { isAd: false, currentTime: 0, duration: 0, paused: true, ended: true, metrics: null, bins: [] };
+            return { isAd: false, readyToUnmute: false, currentTime: 0, duration: 0, paused: true, ended: true, metrics: null, bins: [] };
           }
-          return { isAd: false, currentTime: 0, duration: 0, paused: true, ended: false, metrics: null, bins: [] };
+          return { isAd: false, readyToUnmute: false, currentTime: 0, duration: 0, paused: true, ended: false, metrics: null, bins: [] };
         }
       } catch {}
 
       attachVideo(v);
       const isAd = tickAdGuard();
       if (isAd) {
-        return { isAd: true, currentTime: 0, duration: 0, paused: false, ended: false };
+        return { isAd: true, readyToUnmute: false, currentTime: 0, duration: 0, paused: false, ended: false };
       }
 
       if (state.wantPlaying) {
@@ -287,7 +328,26 @@ const DSP_INJECT_SCRIPT = `(() => {
           v.volume = 1;
           v.play().catch(() => {});
         }
-        applyDspToNodes();
+        const canUnmute =
+          !v.paused &&
+          v.readyState >= 3 &&
+          (state.startSec === 0 || state.appliedStart) &&
+          Number.isFinite(v.currentTime) &&
+          v.currentTime > 0.02;
+        if (canUnmute && !state.readyToUnmute) {
+          state.readyToUnmute = true;
+          v.muted = false;
+          v.volume = 1;
+          if (state.masterGain && state.ctx) {
+            const t = state.ctx.currentTime;
+            const target = state.muted ? 0 : Math.max(0, Math.min(1, Number.isFinite(state.volume) ? state.volume : 0.78));
+            state.masterGain.gain.cancelScheduledValues(t);
+            state.masterGain.gain.setValueAtTime(0, t);
+            state.masterGain.gain.linearRampToValueAtTime(target, t + 0.035);
+          }
+        } else {
+          applyDspToNodes();
+        }
       } else if (!v.paused) {
         v.pause();
       }
@@ -341,6 +401,7 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       return {
         isAd: false,
+        readyToUnmute: state.readyToUnmute,
         currentTime: cur,
         duration: dur,
         paused: v.paused,
@@ -487,6 +548,13 @@ export function createElectronYtAudioEngine(getMainWindow) {
           sendToMain('desktop:yt-audio-ended', { videoId: polledVideoId });
           return;
         }
+        if (res.isAd) {
+          audioWin.webContents.setAudioMuted(true);
+          return;
+        }
+        if (dspState.wantPlaying && res.readyToUnmute && audioWin.webContents.isAudioMuted()) {
+          audioWin.webContents.setAudioMuted(false);
+        }
         if (!res.isAd) {
           if (res.duration > 0 && !res.paused && res.currentTime > 0.05) {
             gotProgress = true;
@@ -562,23 +630,40 @@ export function createElectronYtAudioEngine(getMainWindow) {
     const win = await ensureAudioWindow();
     if (token !== loadToken) return { ok: false };
 
-    // Silence any previously loaded YouTube audio immediately before navigating.
-    // Never call executeJavaScript on a brand-new window before its first loadURL (it waits forever for dom-ready).
+    // Silence any previously loaded YouTube audio immediately before switching.
+    let switchedInPlace = false;
     try {
       win.webContents.setAudioMuted(true);
       const prevUrl = win.webContents.getURL();
-      if (prevUrl && prevUrl !== 'about:blank' && !win.webContents.isLoading()) {
-        void win.webContents
+      if (prevUrl && prevUrl.includes('youtube.com/watch') && !win.webContents.isLoading()) {
+        // Fast path: switch video in-place via YouTube's movie_player (~200-400ms vs 2-4s full reload)
+        const ok = await win.webContents
           .executeJavaScript(
-            'document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
+            `window.__cadenceYtCmd ? window.__cadenceYtCmd.loadVideo(${JSON.stringify(cleanId)}, ${dspState.startSec}, ${Boolean(autoPlay)}) : false`,
             true,
           )
-          .catch(() => {});
+          .catch(() => false);
+        if (ok === true) {
+          switchedInPlace = true;
+        } else {
+          void win.webContents
+            .executeJavaScript(
+              'document.querySelectorAll("video").forEach(v => { try { v.pause(); v.muted = true; } catch {} });',
+              true,
+            )
+            .catch(() => {});
+        }
       }
     } catch {
       // ignore if previous page is not ready
     }
     if (token !== loadToken || !audioWin || audioWin.isDestroyed()) return { ok: false };
+
+    if (switchedInPlace) {
+      await syncDspToPage();
+      startPolling();
+      return { ok: true };
+    }
 
     const targetUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(cleanId)}`;
     navigatingToVideoId = cleanId;
@@ -619,13 +704,11 @@ export function createElectronYtAudioEngine(getMainWindow) {
         return { ok: false };
       }
       await syncDspToPage();
-      // Respect current dspState.wantPlaying (user may have paused while loading!)
+      // Keep audio muted until poll() verifies no ad is playing and video is buffered + seeked
       if (dspState.wantPlaying) {
-        win.webContents.setAudioMuted(false);
         await win.webContents.executeJavaScript('window.__cadenceYtCmd?.play();', true);
       } else {
         await win.webContents.executeJavaScript('window.__cadenceYtCmd?.pause();', true);
-        win.webContents.setAudioMuted(false);
       }
       startPolling();
       return { ok: true };
@@ -673,7 +756,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
   }
 
   async function stop() {
-    const token = ++loadToken;
+    ++loadToken;
     activeVideoId = null;
     loadStartedAt = 0;
     gotProgress = false;
@@ -693,19 +776,6 @@ export function createElectronYtAudioEngine(getMainWindow) {
         }
       } catch {
         // ignore
-      }
-      // Unload YouTube watch page to about:blank so a mid-load page can never autoplay in background
-      if (token === loadToken && audioWin && !audioWin.isDestroyed()) {
-        navigatingToVideoId = '__blank__';
-        try {
-          await audioWin.loadURL('about:blank');
-        } catch {
-          // ignore
-        } finally {
-          if (token === loadToken) {
-            navigatingToVideoId = null;
-          }
-        }
       }
     }
   }

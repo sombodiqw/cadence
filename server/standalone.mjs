@@ -12,6 +12,7 @@ import {
   resolveYouTubeStreams,
   searchMultiSourceVideos,
 } from './mediaStream.mjs';
+import { isLikelyMusicVideo } from './musicFilter.mjs';
 import {
   clearProviderAuth,
   completeGoogleOAuthCallback,
@@ -185,11 +186,11 @@ async function searchYouTubeRaw(query, limit = 16) {
       if (!v?.videoId || seen.has(v.videoId)) continue;
       if (!v.lengthText?.simpleText) continue;
       const durationSec = parseDurationText(v.lengthText.simpleText);
-      if (durationSec < 25) continue;
-
-      seen.add(v.videoId);
       const rawTitle = v.title?.runs?.map((r) => r.text ?? '').join('') ?? 'Untitled';
       const channel = v.ownerText?.runs?.[0]?.text ?? 'YouTube';
+      if (!isLikelyMusicVideo(rawTitle, channel, durationSec)) continue;
+
+      seen.add(v.videoId);
       const { artist, title } = cleanTrackTitle(rawTitle, channel);
       const thumb = `https://i.ytimg.com/vi/${v.videoId}/hqdefault.jpg`;
 
@@ -525,7 +526,7 @@ function collectRelatedWatchTracks(node, out, seenIds) {
     if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId) || seenIds.has(videoId)) return;
     if (!rawTitle || !durationText) return;
     const durationSec = parseDurationText(durationText);
-    if (durationSec < 60 || durationSec > 720) return;
+    if (!isLikelyMusicVideo(rawTitle, channel || '', durationSec, { strict: true })) return;
 
     seenIds.add(videoId);
     const { artist, title } = cleanTrackTitle(rawTitle, channel || 'YouTube');
@@ -629,11 +630,12 @@ async function getSmartNextTracks({ videoId, artist, title, seedArtists, exclude
   if (videoId) addExcluded(videoId);
 
   const queries = [];
-  const primarySeed = cleanSeeds.find((s) => s.toLowerCase() !== cleanArtist.toLowerCase()) ?? cleanSeeds[0];
-  if (primarySeed) queries.push(`${primarySeed} music`);
-  if (cleanArtist && queries.length < 2) {
-    queries.push(`${cleanArtist} similar songs`);
-  } else if (cleanSeeds.length >= 2 && queries.length < 2) {
+  if (cleanArtist) {
+    queries.push(`${cleanArtist} music`);
+    queries.push(`${cleanArtist} similar artists`);
+  } else {
+    const primarySeed = cleanSeeds[0];
+    if (primarySeed) queries.push(`${primarySeed} music`);
     const secondSeed = cleanSeeds.find((s) => s.toLowerCase() !== primarySeed?.toLowerCase());
     if (secondSeed) queries.push(`${secondSeed} music`);
   }
@@ -648,7 +650,11 @@ async function getSmartNextTracks({ videoId, artist, title, seedArtists, exclude
 
   const tasteTracks = searchBatches
     .flat()
-    .filter((t) => t.youtubeVideoId && t.durationSec >= 60 && t.durationSec <= 720);
+    .filter(
+      (t) =>
+        t.youtubeVideoId &&
+        isLikelyMusicVideo(`${t.artist} - ${t.title}`, t.album, t.durationSec, { strict: true }),
+    );
 
   const interleaved = [];
   let ri = 0;

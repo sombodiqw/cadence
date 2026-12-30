@@ -316,6 +316,13 @@ export class AudioEngine {
           audioEl.currentTime = this.pendingStartSec;
           this.pendingStartSec = 0;
         }
+        if (this.isPlaying && this.masterGain && this.ctx) {
+          const t = this.ctx.currentTime;
+          const target = this.muted ? 0 : this.volume;
+          this.masterGain.gain.cancelScheduledValues(t);
+          this.masterGain.gain.setValueAtTime(0, t);
+          this.masterGain.gain.linearRampToValueAtTime(target, t + 0.025);
+        }
       }
     });
     audioEl.addEventListener('ended', () => {
@@ -455,12 +462,22 @@ export class AudioEngine {
 
     if (this.activeStreamUrl && this.audioEl) {
       this.audioEl.playbackRate = this.playbackRate;
+      const needsPreSeek = this.pendingStartSec > 0 && this.audioEl.readyState < 1;
       if (this.pendingStartSec > 0 && this.audioEl.readyState >= 1) {
         const dur = this.audioEl.duration;
         if (!Number.isFinite(dur) || dur > this.pendingStartSec + 1.5) {
           this.audioEl.currentTime = this.pendingStartSec;
         }
         this.pendingStartSec = 0;
+      }
+      // Anti-pop fade-in (or hold silent until loadedmetadata applies pendingStartSec)
+      if (this.masterGain && this.ctx) {
+        const t = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(t);
+        this.masterGain.gain.setValueAtTime(0, t);
+        if (!needsPreSeek && !this.muted) {
+          this.masterGain.gain.linearRampToValueAtTime(this.volume, t + 0.025);
+        }
       }
       try {
         await this.audioEl.play();

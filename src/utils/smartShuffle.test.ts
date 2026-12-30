@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IDLE_TRACK, Track } from '../types';
 import {
   deduplicateSmartTracks,
+  fetchSmartNextTracks,
   getTopSeedArtists,
   ListeningHistoryEntry,
   recordTrackPlay,
@@ -140,5 +141,58 @@ describe('smartShuffle utilities', () => {
     const result = deduplicateSmartTracks(candidates, ['queued22222'], current);
     expect(result).toHaveLength(1);
     expect(result[0].id).toBe('yt-fresh444444');
+  });
+
+  it('scopes fetchSmartNextTracks to the active track and queue artists instead of unrelated history', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify({ tracks: [] }), { status: 200 }),
+    );
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ results: [] }), { status: 200 }),
+    );
+
+    const current = makeTrack({
+      id: 'yt-curr1111111',
+      youtubeVideoId: 'curr1111111',
+      artist: 'Deftones',
+      title: 'Sextape',
+    });
+    const queueTrack = makeTrack({
+      id: 'yt-q2222222222',
+      youtubeVideoId: 'q2222222222',
+      artist: 'Loathe',
+      title: 'Is It Really You?',
+    });
+    const unrelatedHistory: ListeningHistoryEntry[] = [
+      {
+        trackId: 'yt-old99999999',
+        title: 'Pop Hit',
+        artist: 'Unrelated Pop Star',
+        album: 'Pop',
+        coverUrl: '',
+        playedAt: Date.now(),
+        playCount: 25,
+        liked: true,
+        completedRatio: 1,
+      },
+    ];
+
+    try {
+      await fetchSmartNextTracks({
+        currentTrack: current,
+        history: unrelatedHistory,
+        queueTracks: [current, queueTrack],
+        existingQueueIds: [current.id, queueTrack.id],
+      });
+
+      const firstUrl = new URL(String(fetchSpy.mock.calls[0]?.[0]), 'http://localhost');
+      expect(firstUrl.pathname).toBe('/api/smart-next');
+      expect(firstUrl.searchParams.get('artist')).toBe('Deftones');
+      expect(firstUrl.searchParams.get('seedArtists')).toBe('Deftones,Loathe');
+      expect(firstUrl.searchParams.get('seedArtists')).not.toContain('Unrelated Pop Star');
+      expect(firstUrl.searchParams.get('excludeIds')).not.toContain('yt-old99999999');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

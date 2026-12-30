@@ -270,29 +270,46 @@ export async function fetchSmartNextTracks(params: {
   currentTrack?: Track | null;
   history: ListeningHistoryEntry[];
   existingQueueIds: string[];
+  queueTracks?: Track[];
   limit?: number;
   signal?: AbortSignal;
 }): Promise<Track[]> {
-  const { currentTrack, history, existingQueueIds, limit = 6, signal } = params;
-  const seedArtists = getTopSeedArtists(history, currentTrack?.artist, 4);
+  const { currentTrack, history, existingQueueIds, queueTracks = [], limit = 6, signal } = params;
+  const currentArtist = currentTrack?.artist?.trim() ?? '';
+  const hasCurrentArtist = Boolean(currentArtist) && !GENERIC_ARTISTS.has(currentArtist.toLowerCase());
 
-  const recentHistoryIds = history
-    .slice(0, 25)
-    .flatMap((h) => (h.youtubeVideoId ? [h.trackId, h.youtubeVideoId] : [h.trackId]));
+  // Scope Smart Shuffle to the currently playing track / current queue.
+  // Only fall back to listening history when explicitly invoked without a current track (e.g. EmptyStage radio).
+  const seedArtists = hasCurrentArtist
+    ? Array.from(
+        new Set(
+          [
+            currentArtist,
+            ...queueTracks
+              .map((t) => t.artist?.trim() ?? '')
+              .filter((a) => a && !GENERIC_ARTISTS.has(a.toLowerCase())),
+          ].slice(0, 4),
+        ),
+      )
+    : getTopSeedArtists(history, currentArtist, 4);
 
   const combinedExclude = Array.from(
     new Set([
       ...existingQueueIds,
-      ...recentHistoryIds,
       ...(currentTrack?.id && currentTrack.id !== '__idle__' ? [currentTrack.id] : []),
       ...(currentTrack?.youtubeVideoId ? [currentTrack.youtubeVideoId] : []),
+      ...(!hasCurrentArtist
+        ? history
+            .slice(0, 25)
+            .flatMap((h) => (h.youtubeVideoId ? [h.trackId, h.youtubeVideoId] : [h.trackId]))
+        : []),
     ]),
   ).slice(0, 60);
 
   const qs = new URLSearchParams();
   if (currentTrack?.youtubeVideoId) qs.set('videoId', currentTrack.youtubeVideoId);
-  if (currentTrack?.artist && !GENERIC_ARTISTS.has(currentTrack.artist.toLowerCase())) {
-    qs.set('artist', currentTrack.artist);
+  if (hasCurrentArtist) {
+    qs.set('artist', currentArtist);
   }
   if (currentTrack?.title && currentTrack.id !== '__idle__') {
     qs.set('title', currentTrack.title);
@@ -313,8 +330,8 @@ export async function fetchSmartNextTracks(params: {
     if ((err as Error).name === 'AbortError') throw err;
   }
 
-  // Graceful fallback to /api/search using top seed artist or current artist
-  const fallbackSeed = seedArtists[0] || currentTrack?.artist || '';
+  // Graceful fallback to /api/search using current artist (or top seed when idle)
+  const fallbackSeed = hasCurrentArtist ? currentArtist : seedArtists[0] || '';
   if (!fallbackSeed || GENERIC_ARTISTS.has(fallbackSeed.toLowerCase())) return [];
 
   try {
