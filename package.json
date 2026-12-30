@@ -30,7 +30,7 @@
     "files": [
       "dist/**/*",
       "server/**/*.mjs",
-      "server/**/*.json",
+      "!server/oauthDefaults.local.json",
       "electron/**/*",
       "build/icon.png",
       "LICENSE"
