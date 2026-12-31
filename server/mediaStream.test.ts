@@ -271,6 +271,60 @@ describe('proxyMediaRange', () => {
       upstream.close();
     }
   });
+
+  it('caps open-ended and missing Range headers to bounded 2 MB chunks for googlevideo.com', async () => {
+    const seenRanges: string[] = [];
+    const mockFetch = async (_url: string, init?: { headers?: Record<string, string> }) => {
+      const range = init?.headers?.Range ?? '';
+      seenRanges.push(range);
+      return new Response('ABCD', {
+        status: 206,
+        headers: {
+          'Content-Type': 'audio/mp4',
+          'Content-Range': 'bytes 0-3/100',
+          'Content-Length': '4',
+        },
+      });
+    };
+
+    const proxy = http.createServer((req, res) => {
+      void proxyMediaRange(
+        req,
+        res,
+        'https://rr1---sn-test.googlevideo.com/videoplayback?id=test',
+        'audio/mp4',
+        { fetchImpl: mockFetch },
+      );
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const proxyPort = (proxy.address() as { port: number }).port;
+
+    try {
+      const openRes = await fetch(`http://127.0.0.1:${proxyPort}/stream`, {
+        headers: { Range: 'bytes=0-' },
+      });
+      expect(openRes.status).toBe(206);
+      expect(await openRes.text()).toBe('ABCD');
+
+      const missingRes = await fetch(`http://127.0.0.1:${proxyPort}/stream`);
+      expect(missingRes.status).toBe(206);
+      expect(await missingRes.text()).toBe('ABCD');
+
+      const exactRes = await fetch(`http://127.0.0.1:${proxyPort}/stream`, {
+        headers: { Range: 'bytes=1024-2047' },
+      });
+      expect(exactRes.status).toBe(206);
+      expect(await exactRes.text()).toBe('ABCD');
+
+      expect(seenRanges).toEqual([
+        'bytes=0-2097151',
+        'bytes=0-2097151',
+        'bytes=1024-2047',
+      ]);
+    } finally {
+      proxy.close();
+    }
+  });
 });
 
 describe('standalone server new endpoints', () => {

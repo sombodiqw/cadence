@@ -2,6 +2,12 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [2.1.3] - 2026-12-31
+
+### Fixed
+
+- **Direct YouTube Audio & Video Streaming Without Spawning Extra Chromium Renderers**: Fixed `proxyMediaRange()` in `server/mediaStream.mjs` to cap open-ended Chromium media requests (`Range: bytes=0-` / missing `Range`) to bounded 2 MB chunks (`bytes=start-(start+2MB-1)`) when proxying `googlevideo.com`. YouTube rejects open-ended ranges with HTTP 403, which previously caused Electron `<audio>` and `<video>` to fail and spawn 4–5 extra YouTube renderer processes + `VideoCaptureService` (~750 MB RAM). Native direct streaming now plays full-length tracks and 720p HD video wallpapers inside the single main renderer (~140–230 MB RAM total).
+
 ## [2.1.2] - 2026-12-31
 
 ### Changed & Optimized

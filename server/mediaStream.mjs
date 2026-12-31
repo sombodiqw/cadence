@@ -481,11 +481,24 @@ export async function proxyMediaRange(
     Accept: '*/*',
   };
 
+  const GOOGLEVIDEO_CHUNK_BYTES = 2 * 1024 * 1024;
   const rangeHeader =
     typeof req.headers?.range === 'string' && req.headers.range.trim()
       ? req.headers.range.trim()
       : '';
-  if (rangeHeader) {
+  if (isGoogleVideo) {
+    // YouTube googlevideo.com rejects open-ended Range: bytes=0- (and missing Range) with HTTP 403;
+    // cap open-ended ranges to bounded 2 MB chunks so Chromium <audio>/<video> streams 206 natively.
+    const openMatch = /^bytes=(\d+)-$/.exec(rangeHeader);
+    if (openMatch) {
+      const start = Number(openMatch[1]);
+      upstreamHeaders.Range = `bytes=${start}-${start + GOOGLEVIDEO_CHUNK_BYTES - 1}`;
+    } else if (rangeHeader) {
+      upstreamHeaders.Range = rangeHeader;
+    } else {
+      upstreamHeaders.Range = `bytes=0-${GOOGLEVIDEO_CHUNK_BYTES - 1}`;
+    }
+  } else if (rangeHeader) {
     upstreamHeaders.Range = rangeHeader;
   }
 

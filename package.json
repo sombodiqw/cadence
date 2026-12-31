@@ -3,7 +3,7 @@
   "description": "Standalone web music player with Liquid Glass themes, beat-reactive edge lights, live video wallpapers, synced lyrics, universal search, and 10-band EQ.",
   "license": "MIT",
   "private": true,
-  "version": "2.1.2",
+  "version": "2.1.3",
   "type": "module",
   "main": "electron/main.mjs",
   "scripts": {

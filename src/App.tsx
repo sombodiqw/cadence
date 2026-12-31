@@ -4212,7 +4212,7 @@ export function App() {
                       style={{ backgroundColor: `${accentHex}28`, color: accentHex }}
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                     >
-                      v2.1.2
+                      v2.1.3
                     </span>
                   </h2>
                   <p className="text-[11px] text-white/55">Ambient Desktop Music Player · Community Edition</p>
