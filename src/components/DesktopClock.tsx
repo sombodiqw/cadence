@@ -37,9 +37,17 @@ export function DesktopClock({
   useEffect(() => {
     if (!enabled) return;
     setNow(new Date());
-    const id = window.setInterval(() => setNow(new Date()), 1000);
+    const id = window.setInterval(() => {
+      const next = new Date();
+      setNow((prev) => {
+        if (showSeconds) {
+          return prev.getSeconds() === next.getSeconds() && prev.getMinutes() === next.getMinutes() ? prev : next;
+        }
+        return prev.getMinutes() === next.getMinutes() && prev.getHours() === next.getHours() ? prev : next;
+      });
+    }, 1000);
     return () => window.clearInterval(id);
-  }, [enabled]);
+  }, [enabled, showSeconds]);
 
   if (!enabled) return null;
 

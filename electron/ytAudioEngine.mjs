@@ -17,6 +17,8 @@ const BLOCKED_HOSTS_SUBSTR = [
   'i.ytimg.com',
   'yt3.ggpht.com',
   'yt3.googleusercontent.com',
+  'fonts.gstatic.com',
+  'fonts.googleapis.com',
 ];
 
 const BLOCKED_PATH_SUBSTR = [
@@ -28,14 +30,19 @@ const BLOCKED_PATH_SUBSTR = [
   '/youtubei/v1/browse',
   '/youtubei/v1/guide',
   '/youtubei/v1/account/account_menu',
+  '/youtubei/v1/comment',
+  '/youtubei/v1/related',
+  '/youtubei/v1/reel',
+  '/youtubei/v1/notification',
   'play.google.com/log',
 ];
 
-function shouldBlockYouTubeBloat(url) {
+function shouldBlockYouTubeBloat(url, resourceType, audioOnly = false) {
   if (!url) return false;
   const lower = url.toLowerCase();
   // Never block actual media chunks, player JS, watch page, or player API
   if (lower.includes('googlevideo.com') || lower.includes('/youtubei/v1/player')) return false;
+  if (resourceType === 'font' || (audioOnly && resourceType === 'image')) return true;
   for (let i = 0; i < BLOCKED_HOSTS_SUBSTR.length; i++) {
     if (lower.includes(BLOCKED_HOSTS_SUBSTR[i])) return true;
   }
@@ -45,17 +52,18 @@ function shouldBlockYouTubeBloat(url) {
   return false;
 }
 
-export function registerYouTubeLiteWebContents(webContents) {
+export function registerYouTubeLiteWebContents(webContents, options = {}) {
   if (!webContents || webContents.isDestroyed()) return;
   const ses = webContents.session;
   if (!ses) return;
 
-  let ids = liteSessionState.get(ses);
-  if (!ids) {
-    ids = new Set();
-    liteSessionState.set(ses, ids);
+  let map = liteSessionState.get(ses);
+  if (!map) {
+    map = new Map();
+    liteSessionState.set(ses, map);
     ses.webRequest.onBeforeRequest((details, callback) => {
-      if (details.webContentsId && ids.has(details.webContentsId) && shouldBlockYouTubeBloat(details.url)) {
+      const cfg = details.webContentsId ? map.get(details.webContentsId) : null;
+      if (cfg && shouldBlockYouTubeBloat(details.url, details.resourceType, cfg.audioOnly)) {
         callback({ cancel: true });
         return;
       }
@@ -64,9 +72,9 @@ export function registerYouTubeLiteWebContents(webContents) {
   }
 
   const wcId = webContents.id;
-  ids.add(wcId);
+  map.set(wcId, { audioOnly: Boolean(options.audioOnly) });
   webContents.once('destroyed', () => {
-    ids.delete(wcId);
+    map.delete(wcId);
   });
 }
 
@@ -81,12 +89,15 @@ const DSP_INJECT_SCRIPT = `(() => {
     srcNode: null,
     preamp: null,
     filters: [],
+    eqTail: null,
     dryGain: null,
     convolver: null,
     wetReverb: null,
+    reverbConnected: false,
     delayNode: null,
     delayFb: null,
     wetDelay: null,
+    delayConnected: false,
     panner: null,
     masterGain: null,
     analyser: null,
@@ -139,9 +150,57 @@ const DSP_INJECT_SCRIPT = `(() => {
     const safeEcho = Number.isFinite(state.echo) ? state.echo : 0;
     const safeVol = Number.isFinite(state.volume) ? state.volume : 0.78;
     const safeSpeed = Number.isFinite(state.speed) ? state.speed : 1;
-    if (state.wetReverb) state.wetReverb.gain.setTargetAtTime(safeReverb, t, 0.04);
+    // Connect wet DSP branches lazily only when active so dry playback burns zero convolution/delay CPU
+    if (safeReverb > 0.001 && !state.reverbConnected && state.eqTail && state.panner) {
+      if (!state.convolver) {
+        state.convolver = state.ctx.createConvolver();
+        state.convolver.buffer = makeImpulse(state.ctx);
+      }
+      if (!state.wetReverb) {
+        state.wetReverb = state.ctx.createGain();
+      }
+      try {
+        state.eqTail.connect(state.convolver);
+        state.convolver.connect(state.wetReverb);
+        state.wetReverb.connect(state.panner);
+        state.reverbConnected = true;
+      } catch {}
+    } else if (safeReverb <= 0.001 && state.reverbConnected) {
+      try {
+        if (state.eqTail && state.convolver) state.eqTail.disconnect(state.convolver);
+        if (state.convolver) state.convolver.disconnect();
+        if (state.wetReverb) state.wetReverb.disconnect();
+      } catch {}
+      state.reverbConnected = false;
+    }
+    if (safeEcho > 0.001 && !state.delayConnected && state.eqTail && state.panner) {
+      if (!state.delayNode) {
+        state.delayNode = state.ctx.createDelay(1.0);
+        state.delayNode.delayTime.value = 0.28;
+        state.delayFb = state.ctx.createGain();
+        state.delayFb.gain.value = 0.36;
+        state.wetDelay = state.ctx.createGain();
+      }
+      try {
+        state.eqTail.connect(state.delayNode);
+        state.delayNode.connect(state.delayFb);
+        state.delayFb.connect(state.delayNode);
+        state.delayNode.connect(state.wetDelay);
+        state.wetDelay.connect(state.panner);
+        state.delayConnected = true;
+      } catch {}
+    } else if (safeEcho <= 0.001 && state.delayConnected) {
+      try {
+        if (state.eqTail && state.delayNode) state.eqTail.disconnect(state.delayNode);
+        if (state.delayNode) state.delayNode.disconnect();
+        if (state.delayFb) state.delayFb.disconnect();
+        if (state.wetDelay) state.wetDelay.disconnect();
+      } catch {}
+      state.delayConnected = false;
+    }
+    if (state.wetReverb && state.reverbConnected) state.wetReverb.gain.setTargetAtTime(safeReverb, t, 0.04);
     if (state.dryGain) state.dryGain.gain.setTargetAtTime(1 - safeReverb * 0.25, t, 0.04);
-    if (state.wetDelay) state.wetDelay.gain.setTargetAtTime(safeEcho, t, 0.04);
+    if (state.wetDelay && state.delayConnected) state.wetDelay.gain.setTargetAtTime(safeEcho, t, 0.04);
     if (state.masterGain) {
       const targetGain = state.muted || !state.readyToUnmute ? 0 : Math.max(0, Math.min(1, safeVol));
       state.masterGain.gain.setTargetAtTime(targetGain, t, 0.02);
@@ -195,16 +254,6 @@ const DSP_INJECT_SCRIPT = `(() => {
       });
 
       const dryGain = ctx.createGain();
-      const convolver = ctx.createConvolver();
-      convolver.buffer = makeImpulse(ctx);
-      const wetReverb = ctx.createGain();
-
-      const delayNode = ctx.createDelay(1.0);
-      delayNode.delayTime.value = 0.28;
-      const delayFb = ctx.createGain();
-      delayFb.gain.value = 0.36;
-      const wetDelay = ctx.createGain();
-
       const panner = ctx.createStereoPanner();
       const masterGain = ctx.createGain();
       masterGain.gain.value = 0;
@@ -214,14 +263,6 @@ const DSP_INJECT_SCRIPT = `(() => {
 
       prev.connect(dryGain);
       dryGain.connect(panner);
-      prev.connect(convolver);
-      convolver.connect(wetReverb);
-      wetReverb.connect(panner);
-      prev.connect(delayNode);
-      delayNode.connect(delayFb);
-      delayFb.connect(delayNode);
-      delayNode.connect(wetDelay);
-      wetDelay.connect(panner);
       panner.connect(masterGain);
       masterGain.connect(analyser);
       analyser.connect(ctx.destination);
@@ -230,12 +271,15 @@ const DSP_INJECT_SCRIPT = `(() => {
       state.srcNode = src;
       state.preamp = preamp;
       state.filters = filters;
+      state.eqTail = prev;
       state.dryGain = dryGain;
-      state.convolver = convolver;
-      state.wetReverb = wetReverb;
-      state.delayNode = delayNode;
-      state.delayFb = delayFb;
-      state.wetDelay = wetDelay;
+      state.convolver = null;
+      state.wetReverb = null;
+      state.reverbConnected = false;
+      state.delayNode = null;
+      state.delayFb = null;
+      state.wetDelay = null;
+      state.delayConnected = false;
       state.panner = panner;
       state.masterGain = masterGain;
       state.analyser = analyser;
@@ -354,6 +398,9 @@ const DSP_INJECT_SCRIPT = `(() => {
       state.wantPlaying = false;
       const v = document.querySelector('video');
       if (v) v.pause();
+      if (state.ctx && state.ctx.state === 'running') {
+        state.ctx.suspend().catch(() => {});
+      }
     },
     seek(sec) {
       const v = document.querySelector('video');
@@ -514,6 +561,7 @@ const DSP_INJECT_SCRIPT = `(() => {
 export function createElectronYtAudioEngine(getMainWindow) {
   let audioWin = null;
   let pollTimer = null;
+  let idleDestroyTimer = null;
   let pollInFlight = false;
   let activeVideoId = null;
   let navigatingToVideoId = null;
@@ -573,10 +621,12 @@ export function createElectronYtAudioEngine(getMainWindow) {
         contextIsolation: false,
         nodeIntegration: false,
         backgroundThrottling: false,
+        spellcheck: false,
+        enableWebSQL: false,
       },
     });
     audioWin.webContents.setUserAgent(getCleanChromeUa());
-    registerYouTubeLiteWebContents(audioWin.webContents);
+    registerYouTubeLiteWebContents(audioWin.webContents, { audioOnly: true });
     audioWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     audioWin.webContents.on('will-navigate', (event, url) => {
       if (navigatingToVideoId === '__blank__' && url === 'about:blank') {
@@ -605,6 +655,32 @@ export function createElectronYtAudioEngine(getMainWindow) {
     });
 
     return audioWin;
+  }
+
+  function clearIdleDestroyTimer() {
+    if (idleDestroyTimer) {
+      clearTimeout(idleDestroyTimer);
+      idleDestroyTimer = null;
+    }
+  }
+
+  // Reclaim the hidden Chromium YouTube renderer completely when unused/idle
+  function scheduleIdleDestroy(delayMs = 45_000) {
+    clearIdleDestroyTimer();
+    idleDestroyTimer = setTimeout(() => {
+      idleDestroyTimer = null;
+      if (!dspState.wantPlaying && audioWin && !audioWin.isDestroyed()) {
+        stopPolling();
+        activeVideoId = null;
+        navigatingToVideoId = null;
+        try {
+          audioWin.destroy();
+        } catch {
+          // ignore
+        }
+        audioWin = null;
+      }
+    }, delayMs);
   }
 
   function stopPolling() {
@@ -773,6 +849,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
     if (!/^[a-zA-Z0-9_-]{6,16}$/.test(cleanId)) return { ok: false };
 
     stopPolling();
+    clearIdleDestroyTimer();
     const token = ++loadToken;
     activeVideoId = cleanId;
     loadStartedAt = Date.now();
@@ -883,9 +960,11 @@ export function createElectronYtAudioEngine(getMainWindow) {
 
   async function play() {
     dspState.wantPlaying = true;
+    clearIdleDestroyTimer();
     if (!audioWin || audioWin.isDestroyed() || !activeVideoId) return;
     if (navigatingToVideoId) return;
     try {
+      audioWin.webContents.setBackgroundThrottling(false);
       audioWin.webContents.setAudioMuted(false);
       await audioWin.webContents.executeJavaScript('window.__cadenceYtCmd?.play();', true);
       startPolling();
@@ -899,9 +978,11 @@ export function createElectronYtAudioEngine(getMainWindow) {
     if (!audioWin || audioWin.isDestroyed()) return;
     try {
       await audioWin.webContents.executeJavaScript('window.__cadenceYtCmd?.pause();', true);
+      audioWin.webContents.setBackgroundThrottling(true);
     } catch {
       // ignore
     }
+    scheduleIdleDestroy(45_000);
   }
 
   async function seek(sec) {
@@ -926,6 +1007,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
     if (audioWin && !audioWin.isDestroyed()) {
       try {
         audioWin.webContents.setAudioMuted(true);
+        audioWin.webContents.setBackgroundThrottling(true);
         const curUrl = audioWin.webContents.getURL();
         if (curUrl && curUrl !== 'about:blank' && !audioWin.webContents.isLoading()) {
           void audioWin.webContents
@@ -938,6 +1020,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
       } catch {
         // ignore
       }
+      scheduleIdleDestroy(12_000);
     }
   }
 
@@ -958,6 +1041,7 @@ export function createElectronYtAudioEngine(getMainWindow) {
 
   function destroy() {
     stopPolling();
+    clearIdleDestroyTimer();
     activeVideoId = null;
     navigatingToVideoId = null;
     if (audioWin && !audioWin.isDestroyed()) {

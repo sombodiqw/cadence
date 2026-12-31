@@ -136,9 +136,15 @@ export class AudioEngine {
   private hihatBuffer: AudioBuffer | null = null;
   private preampGain: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
+  private eqTailNode: AudioNode | null = null;
   private dryGain: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
   private wetReverbGain: GainNode | null = null;
+  private reverbConnected = false;
+  private delayNode: DelayNode | null = null;
+  private delayFeedback: GainNode | null = null;
   private wetDelayGain: GainNode | null = null;
+  private delayConnected = false;
   private panner: StereoPannerNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
@@ -259,49 +265,28 @@ export class AudioEngine {
     const dryGain = ctx.createGain();
     dryGain.gain.value = 1 - this.reverbMix * 0.25;
 
-    const convolver = ctx.createConvolver();
-    convolver.buffer = createImpulseResponse(ctx);
-    const wetReverbGain = ctx.createGain();
-    wetReverbGain.gain.value = this.reverbMix;
-
-    const delayNode = ctx.createDelay(1.0);
-    delayNode.delayTime.value = 0.28;
-    const delayFeedback = ctx.createGain();
-    delayFeedback.gain.value = 0.36;
-    const wetDelayGain = ctx.createGain();
-    wetDelayGain.gain.value = this.echoMix;
-
     const masterGain = ctx.createGain();
     masterGain.gain.value = this.muted ? 0 : this.volume;
 
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    analyser.smoothingTimeConstant = 0.42;
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.44;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
     prev.connect(dryGain);
     dryGain.connect(panner);
-
-    prev.connect(convolver);
-    convolver.connect(wetReverbGain);
-    wetReverbGain.connect(panner);
-
-    prev.connect(delayNode);
-    delayNode.connect(delayFeedback);
-    delayFeedback.connect(delayNode);
-    delayNode.connect(wetDelayGain);
-    wetDelayGain.connect(panner);
-
     panner.connect(masterGain);
     masterGain.connect(analyser);
     analyser.connect(ctx.destination);
 
+    this.eqTailNode = prev;
     this.dryGain = dryGain;
-    this.wetReverbGain = wetReverbGain;
-    this.wetDelayGain = wetDelayGain;
     this.panner = panner;
     this.masterGain = masterGain;
     this.analyser = analyser;
+
+    // Lazily wire reverb/delay wet branches only when non-zero (avoids continuous convolution CPU on dry presets)
+    this.syncWetBranches();
 
     const audioEl = new Audio();
     audioEl.crossOrigin = 'anonymous';
@@ -647,6 +632,68 @@ export class AudioEngine {
     };
   }
 
+  private syncWetBranches() {
+    if (!this.ctx || !this.eqTailNode || !this.panner) return;
+    if (this.reverbMix > 0.001 && !this.reverbConnected) {
+      if (!this.convolver) {
+        this.convolver = this.ctx.createConvolver();
+        this.convolver.buffer = createImpulseResponse(this.ctx);
+      }
+      if (!this.wetReverbGain) {
+        this.wetReverbGain = this.ctx.createGain();
+        this.wetReverbGain.gain.value = this.reverbMix;
+      }
+      try {
+        this.eqTailNode.connect(this.convolver);
+        this.convolver.connect(this.wetReverbGain);
+        this.wetReverbGain.connect(this.panner);
+        this.reverbConnected = true;
+      } catch {
+        // ignore graph reconnect errors
+      }
+    } else if (this.reverbMix <= 0.001 && this.reverbConnected) {
+      try {
+        if (this.convolver) this.eqTailNode.disconnect(this.convolver);
+        this.convolver?.disconnect();
+        this.wetReverbGain?.disconnect();
+      } catch {
+        // ignore
+      }
+      this.reverbConnected = false;
+    }
+
+    if (this.echoMix > 0.001 && !this.delayConnected) {
+      if (!this.delayNode) {
+        this.delayNode = this.ctx.createDelay(1.0);
+        this.delayNode.delayTime.value = 0.28;
+        this.delayFeedback = this.ctx.createGain();
+        this.delayFeedback.gain.value = 0.36;
+        this.wetDelayGain = this.ctx.createGain();
+        this.wetDelayGain.gain.value = this.echoMix;
+      }
+      try {
+        this.eqTailNode.connect(this.delayNode);
+        this.delayNode.connect(this.delayFeedback!);
+        this.delayFeedback!.connect(this.delayNode);
+        this.delayNode.connect(this.wetDelayGain!);
+        this.wetDelayGain!.connect(this.panner);
+        this.delayConnected = true;
+      } catch {
+        // ignore
+      }
+    } else if (this.echoMix <= 0.001 && this.delayConnected) {
+      try {
+        if (this.delayNode) this.eqTailNode.disconnect(this.delayNode);
+        this.delayNode?.disconnect();
+        this.delayFeedback?.disconnect();
+        this.wetDelayGain?.disconnect();
+      } catch {
+        // ignore
+      }
+      this.delayConnected = false;
+    }
+  }
+
   public setFineFx(opts: { speed?: number; reverb?: number; echo?: number; stereo8D?: boolean }) {
     if (typeof opts.speed === 'number') {
       this.playbackRate = Math.max(0.65, Math.min(1.45, opts.speed));
@@ -665,11 +712,16 @@ export class AudioEngine {
     if (typeof opts.stereo8D === 'boolean') {
       this.stereo8D = opts.stereo8D;
     }
-    if (this.ctx && this.wetReverbGain && this.wetDelayGain && this.dryGain) {
+    if (this.ctx && this.dryGain) {
+      this.syncWetBranches();
       const t = this.ctx.currentTime;
-      this.wetReverbGain.gain.setTargetAtTime(this.reverbMix, t, 0.05);
+      if (this.wetReverbGain && this.reverbConnected) {
+        this.wetReverbGain.gain.setTargetAtTime(this.reverbMix, t, 0.05);
+      }
       this.dryGain.gain.setTargetAtTime(1 - this.reverbMix * 0.25, t, 0.05);
-      this.wetDelayGain.gain.setTargetAtTime(this.echoMix, t, 0.05);
+      if (this.wetDelayGain && this.delayConnected) {
+        this.wetDelayGain.gain.setTargetAtTime(this.echoMix, t, 0.05);
+      }
     }
   }
 
@@ -732,9 +784,9 @@ export class AudioEngine {
       return sum / Math.max(1, end - start) / 255;
     };
 
-    const rawBass = avgRange(1, 14);
-    const rawMid = avgRange(14, 64);
-    const rawTreble = avgRange(64, 160);
+    const rawBass = avgRange(1, 8);
+    const rawMid = avgRange(8, 36);
+    const rawTreble = avgRange(36, 96);
     const prevBass = this.smoothBass;
 
     const follow = (prev: number, next: number) =>

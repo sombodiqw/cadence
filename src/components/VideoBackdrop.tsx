@@ -52,6 +52,7 @@ interface VideoBackdropProps {
   enabled: boolean;
   isPlaying: boolean;
   pauseOnAudioPause: boolean;
+  windowHidden?: boolean;
   dim: number;
   blurPx: number;
   onVideoElement?: (el: HTMLVideoElement | null) => void;
@@ -72,6 +73,7 @@ export function VideoBackdrop({
   enabled,
   isPlaying,
   pauseOnAudioPause,
+  windowHidden = false,
   dim,
   blurPx,
   onVideoElement,
@@ -143,12 +145,12 @@ export function VideoBackdrop({
   useEffect(() => {
     const el = videoRef.current;
     if (!el || !enabled || !video || failed) return;
-    if (pauseOnAudioPause && !isPlaying) {
+    if (windowHidden || (pauseOnAudioPause && !isPlaying)) {
       el.pause();
     } else {
       void el.play().catch(() => {});
     }
-  }, [enabled, video, isPlaying, pauseOnAudioPause, failed]);
+  }, [enabled, video, isPlaying, pauseOnAudioPause, windowHidden, failed]);
 
   // Sync playbackRate with audio engine
   useEffect(() => {
@@ -275,6 +277,7 @@ export function VideoBackdrop({
 
   const fxActive =
     enabled &&
+    !windowHidden &&
     Boolean(video?.videoUrl) &&
     !failed &&
     loaded &&
@@ -308,8 +311,8 @@ export function VideoBackdrop({
 
     const resize = () => {
       if (!canvas) return;
-      canvas.width = Math.max(320, Math.min(1152, Math.floor(window.innerWidth * 0.6)));
-      canvas.height = Math.max(200, Math.min(720, Math.floor(window.innerHeight * 0.6)));
+      canvas.width = Math.max(280, Math.min(864, Math.floor(window.innerWidth * 0.45)));
+      canvas.height = Math.max(180, Math.min(540, Math.floor(window.innerHeight * 0.45)));
     };
     resize();
     window.addEventListener('resize', resize);
@@ -383,7 +386,7 @@ export function VideoBackdrop({
         rafId = 0;
         return;
       }
-      if (ts - lastTs < 32) {
+      if (ts - lastTs < 38) {
         rafId = requestAnimationFrame(tick);
         return;
       }
@@ -553,7 +556,7 @@ export function VideoBackdrop({
     >
       <div
         ref={motionWrapRef}
-        className="h-full w-full will-change-transform"
+        className="h-full w-full"
         style={{ transform: 'scale(1.03)' }}
       >
         <video
@@ -562,6 +565,7 @@ export function VideoBackdrop({
           src={video.videoUrl}
           poster={video.posterUrl}
           crossOrigin={allowCors ? 'anonymous' : undefined}
+          preload={resting ? 'metadata' : 'auto'}
           autoPlay={!resting}
           loop
           muted
@@ -571,9 +575,7 @@ export function VideoBackdrop({
             callbacksRef.current.onVideoReady?.();
           }}
           onError={() => triggerFailure()}
-          style={{
-            filter: blurPx > 0 ? `blur(${blurPx}px) saturate(1.12)` : 'saturate(1.08)',
-          }}
+          style={blurPx > 0 ? { filter: `blur(${blurPx}px) saturate(1.1)` } : undefined}
           className="h-full w-full object-cover"
         />
       </div>

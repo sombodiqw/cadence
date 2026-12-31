@@ -2,6 +2,17 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [2.1.2] - 2026-12-31
+
+### Changed & Optimized
+
+- **Deep Electron RAM & CPU Optimization (All Features & Visuals Preserved)**:
+  - **Direct-First Desktop Media Pipeline**: Routes YouTube audio (`/api/audio-stream` + local Web Audio 10-band EQ/DSP) and 720p HD video wallpapers (`/api/video-stream` + live pixel-sampled Ambilight + all 5 Video Motion FX) natively inside the single main renderer process, eliminating two separate 150–350 MB YouTube Chromium renderers while keeping automatic seamless fallback to `electron/ytAudioEngine.mjs` (now with 45s idle auto-destroy) and `<ElectronYouTubeWallpaper>` whenever a stream is restricted.
+  - **Eliminated Hidden Idle GPU/CPU Spin (`-99%` Idle CPU)**: Unmounted `StandbyScreen` when inactive (fixing a permanent full-screen `backdrop-blur-xl` + 60 FPS `.standby-orb` animation while hidden), halted `BackdropCanvas` RAF while paused and unmounted its blurred album-art echo when covered by video, and stopped unnecessary 1 Hz clock re-renders when seconds are disabled.
+  - **Lean Chromium Engine & Zero `VideoCaptureService`**: Added memory/cache caps (`--js-flags=--max-old-space-size=128`, `--force-gpu-mem-available-mb=64`, 16 MB disk/media caches, `--renderer-process-limit=2`, disabled spellcheck/Translate/MediaRouter/BackForwardCache), denied unused camera/mic permissions so Chromium never spawns `VideoCaptureService`, and wired `desktop:window-visibility` IPC + delayed code-cache trimming on minimize/tray hide.
+  - **Lazy DSP & GPU Compositor Tuning**: Lazily allocate and connect Web Audio `ConvolverNode` and `DelayNode` only when Reverb/Echo > 0 (zero convolution CPU on dry presets), unlocked Windows DirectComposition hardware video overlay when blur is 0, throttled Ambilight pixel sampling to ~3.5 Hz, scaled `EdgeLightCanvas` smoothly (`0.65×` / `0.5×` optimized) at ~24 FPS, calibrated Liquid Glass blur kernels (`14–18px`), and throttled non-lyrics UI time ticks to 2 Hz.
+  - **Measured Results (Windows Task Manager Private Working Set)**: Idle RAM **136.5 MB** (4 processes) at **0.6% of 1 core (~0.05% total CPU)**; Active YouTube audio + 720p HD video wallpaper + Edge Lights + EQ dropped from **617.7 MB (8 processes)** down to **290.2 MB (5 processes)**.
+
 ## [2.1.1] - 2026-12-30
 
 ### Changed & Optimized

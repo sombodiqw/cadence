@@ -63,6 +63,52 @@ const ytAudioEngine = createElectronYtAudioEngine(() => mainWindow);
 
 // Allow autoplay without friction for ambient audio/video playback
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Keep Chromium V8, GPU cache, disk/media caches, and background services lean without disabling any feature
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=128');
+app.commandLine.appendSwitch('force-gpu-mem-available-mb', '64');
+app.commandLine.appendSwitch('disk-cache-size', String(16 * 1024 * 1024));
+app.commandLine.appendSwitch('media-cache-size', String(16 * 1024 * 1024));
+app.commandLine.appendSwitch('renderer-process-limit', '2');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-sync');
+app.commandLine.appendSwitch('disable-component-update');
+app.commandLine.appendSwitch('disable-domain-reliability');
+app.commandLine.appendSwitch('disable-breakpad');
+app.commandLine.appendSwitch('disable-speech-api');
+app.commandLine.appendSwitch('no-pings');
+app.commandLine.appendSwitch(
+  'disable-features',
+  'Translate,BackForwardCache,MediaRouter,OptimizationHints,AutofillServerCommunication,CertificateTransparencyComponentUpdater',
+);
+
+let hiddenTrimTimer = null;
+
+function applyLeanSessionPermissions(ses) {
+  if (!ses || ses.__cadencePermissionsApplied) return;
+  ses.__cadencePermissionsApplied = true;
+  // Deny unneeded camera/mic/capture permissions so Chromium never spawns VideoCaptureService
+  ses.setPermissionRequestHandler((_wc, _permission, callback) => {
+    callback(false);
+  });
+  ses.setPermissionCheckHandler(() => false);
+}
+
+function notifyWindowVisibility(visible) {
+  sendToRenderer('desktop:window-visibility', Boolean(visible));
+  if (hiddenTrimTimer) {
+    clearTimeout(hiddenTrimTimer);
+    hiddenTrimTimer = null;
+  }
+  if (!visible) {
+    hiddenTrimTimer = setTimeout(() => {
+      hiddenTrimTimer = null;
+      if (!mainWindow || mainWindow.isDestroyed() || (mainWindow.isVisible() && !mainWindow.isMinimized())) {
+        return;
+      }
+      void session.defaultSession.clearCodeCaches({}).catch(() => {});
+    }, 8000);
+  }
+}
 
 function getSettingsPath() {
   return path.join(app.getPath('userData'), 'desktop-settings.json');
@@ -685,6 +731,10 @@ function cleanupResources() {
     clearTimeout(boundsSaveTimer);
     boundsSaveTimer = null;
   }
+  if (hiddenTrimTimer) {
+    clearTimeout(hiddenTrimTimer);
+    hiddenTrimTimer = null;
+  }
 
   try {
     globalShortcut.unregisterAll();
@@ -777,6 +827,9 @@ async function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webviewTag: true,
+      spellcheck: false,
+      backgroundThrottling: true,
+      enableWebSQL: false,
     },
   });
 
@@ -786,6 +839,9 @@ async function createWindow() {
     webPreferences.nodeIntegration = false;
     webPreferences.contextIsolation = true;
     webPreferences.sandbox = true;
+    webPreferences.spellcheck = false;
+    webPreferences.backgroundThrottling = true;
+    webPreferences.enableWebSQL = false;
     const target = String(params?.src || '');
     if (target === 'about:blank') return;
     try {
@@ -863,8 +919,20 @@ async function createWindow() {
   mainWindow.on('resize', scheduleBoundsSave);
   mainWindow.on('move', scheduleBoundsSave);
 
-  mainWindow.on('show', () => updateTrayMenu());
-  mainWindow.on('hide', () => updateTrayMenu());
+  mainWindow.on('show', () => {
+    updateTrayMenu();
+    notifyWindowVisibility(true);
+  });
+  mainWindow.on('hide', () => {
+    updateTrayMenu();
+    notifyWindowVisibility(false);
+  });
+  mainWindow.on('minimize', () => {
+    notifyWindowVisibility(false);
+  });
+  mainWindow.on('restore', () => {
+    notifyWindowVisibility(true);
+  });
 
   mainWindow.on('close', (event) => {
     captureWindowBoundsNow();
@@ -915,6 +983,9 @@ if (!singleInstance) {
   });
 
   app.whenReady().then(() => {
+    applyLeanSessionPermissions(session.defaultSession);
+    applyLeanSessionPermissions(session.fromPartition('persist:cadence-auth-youtube'));
+
     app.on('web-contents-created', (_event, contents) => {
       if (contents.getType() !== 'webview') return;
       contents.setAudioMuted(true);

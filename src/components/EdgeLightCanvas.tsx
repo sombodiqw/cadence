@@ -21,6 +21,7 @@ interface Props {
   getVideoPalette?: () => VideoEdgePalette | null;
   previewActive?: boolean;
   standbyCalm?: boolean;
+  windowHidden?: boolean;
 }
 
 type Rgb = [number, number, number];
@@ -949,20 +950,21 @@ export function EdgeLightCanvas(props: Props) {
 
     const resize = () => {
       const p = propsRef.current;
-      const dpr = p.optimized ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
-      canvas.width = Math.floor(window.innerWidth * dpr);
-      canvas.height = Math.floor(window.innerHeight * dpr);
+      // Soft ambient edge glows upscale cleanly via GPU bilinear filtering while cutting CPU raster & GPU texture upload by ~2.8x
+      const dpr = p.optimized ? 0.5 : 0.65;
+      canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+      canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
     const drawFrame = (ts: number) => {
-      if (typeof document !== 'undefined' && document.hidden) {
+      const p = propsRef.current;
+      if (p.windowHidden || (typeof document !== 'undefined' && document.hidden)) {
         runningRef.current = false;
         return;
       }
-      const p = propsRef.current;
       const rawDt = (ts - lastTs) / 1000;
-      const minStep = p.optimized ? 0.032 : 0.022;
+      const minStep = p.optimized ? 0.05 : 0.04;
       if (rawDt < minStep) {
         rafRef.current = requestAnimationFrame(drawFrame);
         return;
@@ -2688,6 +2690,7 @@ export function EdgeLightCanvas(props: Props) {
 
     const kick = () => {
       if (runningRef.current) return;
+      if (propsRef.current.windowHidden) return;
       if (typeof document !== 'undefined' && document.hidden) return;
       runningRef.current = true;
       lastTs = performance.now();
@@ -2731,6 +2734,7 @@ export function EdgeLightCanvas(props: Props) {
     props.isPlaying,
     props.previewActive,
     props.standbyCalm,
+    props.windowHidden,
     props.style,
     props.placement,
     props.thickness,

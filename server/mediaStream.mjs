@@ -13,7 +13,7 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const STREAM_CACHE_TTL_MS = 25 * 60 * 1000;
-const STREAM_CACHE_MAX_ENTRIES = 200;
+const STREAM_CACHE_MAX_ENTRIES = 80;
 
 /** @type {Map<string, { expiresAt: number, value: any }>} */
 const streamCache = new Map();
@@ -93,14 +93,25 @@ function pickBestAudioFormat(adaptiveFormats, muxedFormats) {
   return null;
 }
 
-function pickBestVideoFormat(adaptiveFormats, muxedFormats) {
+function pickBestVideoFormat(adaptiveFormats, muxedFormats, maxHeight = 0) {
   const withUrl = (list) =>
     (Array.isArray(list) ? list : []).filter(
       (f) => f && typeof f.url === 'string' && f.url.startsWith('http'),
     );
 
-  const adaptiveMp4 = withUrl(adaptiveFormats).filter(
-    (f) => typeof f.mimeType === 'string' && f.mimeType.toLowerCase().startsWith('video/mp4'),
+  const withinCap = (list) => {
+    if (!maxHeight) return list;
+    const capped = list.filter((f) => {
+      const h = Number(f.height || 0);
+      return h > 0 && h <= maxHeight;
+    });
+    return capped.length > 0 ? capped : list;
+  };
+
+  const adaptiveMp4 = withinCap(
+    withUrl(adaptiveFormats).filter(
+      (f) => typeof f.mimeType === 'string' && f.mimeType.toLowerCase().startsWith('video/mp4'),
+    ),
   );
 
   const scoreVideo = (f) => {
@@ -123,8 +134,10 @@ function pickBestVideoFormat(adaptiveFormats, muxedFormats) {
     return { url: adaptiveMp4[0].url, mimeType: 'video/mp4', format: adaptiveMp4[0] };
   }
 
-  const muxedMp4 = withUrl(muxedFormats).filter(
-    (f) => typeof f.mimeType === 'string' && f.mimeType.toLowerCase().startsWith('video/mp4'),
+  const muxedMp4 = withinCap(
+    withUrl(muxedFormats).filter(
+      (f) => typeof f.mimeType === 'string' && f.mimeType.toLowerCase().startsWith('video/mp4'),
+    ),
   );
   if (muxedMp4.length > 0) {
     muxedMp4.sort((a, b) => scoreVideo(b) - scoreVideo(a));
@@ -204,6 +217,7 @@ export async function resolveYouTubeStreams(videoId, options = {}) {
   let audioUrl = null;
   let audioMime = 'audio/mp4';
   let videoUrl = null;
+  let videoLiteUrl = null;
   let videoMime = 'video/mp4';
   let durationSec = 0;
   let playableInEmbed = true;
@@ -270,6 +284,14 @@ export async function resolveYouTubeStreams(videoId, options = {}) {
         videoUrl = bestVideo.url;
         videoMime = bestVideo.mimeType;
       }
+      const liteVideo = pickBestVideoFormat(
+        streamingData.adaptiveFormats,
+        streamingData.formats,
+        720,
+      );
+      if (liteVideo) {
+        videoLiteUrl = liteVideo.url;
+      }
     }
   } catch {
     // Fall through to yt-dlp fallback
@@ -321,6 +343,12 @@ export async function resolveYouTubeStreams(videoId, options = {}) {
             videoMime = bestVideo.mimeType;
           }
         }
+        if (!videoLiteUrl) {
+          const liteVideo = pickBestVideoFormat(vrStreaming.adaptiveFormats, vrStreaming.formats, 720);
+          if (liteVideo) {
+            videoLiteUrl = liteVideo.url;
+          }
+        }
         if (!durationSec && vrData?.videoDetails?.lengthSeconds) {
           const parsedLen = Number.parseInt(String(vrData.videoDetails.lengthSeconds), 10);
           if (Number.isFinite(parsedLen) && parsedLen > 0) durationSec = parsedLen;
@@ -353,6 +381,7 @@ export async function resolveYouTubeStreams(videoId, options = {}) {
     audioUrl,
     audioMime,
     videoUrl,
+    videoLiteUrl: videoLiteUrl || videoUrl,
     videoMime,
     durationSec,
     playableInEmbed,

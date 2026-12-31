@@ -50,6 +50,7 @@ export interface CadenceDesktopAPI {
   ytAudioSetVolume: (volume: number, muted: boolean) => Promise<void>;
   ytAudioSetDsp: (patch: DesktopYtAudioDspPatch) => Promise<void>;
   onFullscreenChange: (cb: (isFullscreen: boolean) => void) => () => void;
+  onWindowVisibility?: (cb: (visible: boolean) => void) => () => void;
   onMediaKey: (cb: (key: DesktopMediaKey) => void) => () => void;
   onSettingsChange: (cb: (settings: DesktopWindowSettings) => void) => () => void;
   onYtAudioState: (cb: (ev: DesktopYtAudioStateEvent) => void) => () => void;
@@ -191,6 +192,19 @@ export function onFullscreenChange(cb: (isFullscreen: boolean) => void): () => v
   return () => document.removeEventListener('fullscreenchange', handler);
 }
 
+export function onWindowVisibility(cb: (visible: boolean) => void): () => void {
+  const native = getNativeBridge();
+  if (native?.onWindowVisibility) {
+    return native.onWindowVisibility(cb);
+  }
+  if (typeof document === 'undefined') {
+    return () => {};
+  }
+  const handler = () => cb(!document.hidden);
+  document.addEventListener('visibilitychange', handler);
+  return () => document.removeEventListener('visibilitychange', handler);
+}
+
 export function onMediaKey(cb: (key: DesktopMediaKey) => void): () => void {
   const native = getNativeBridge();
   if (native) {
@@ -291,6 +305,7 @@ export const desktopBridge = {
   ytAudioSetVolume,
   ytAudioSetDsp,
   onFullscreenChange,
+  onWindowVisibility,
   onMediaKey,
   onSettingsChange,
   onYtAudioState,

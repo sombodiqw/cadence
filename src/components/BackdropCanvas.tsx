@@ -92,13 +92,17 @@ export function BackdropCanvas({
     let rafId = 0;
     let lastDraw = 0;
 
-    const resize = () => {
-      const scale = optimized ? 0.38 : 0.6;
-      canvas.width = Math.max(320, Math.min(1200, Math.floor(window.innerWidth * scale)));
-      canvas.height = Math.max(200, Math.min(720, Math.floor(window.innerHeight * scale)));
+  const resize = () => {
+      const scale = optimized ? 0.32 : 0.44;
+      canvas.width = Math.max(280, Math.min(864, Math.floor(window.innerWidth * scale)));
+      canvas.height = Math.max(180, Math.min(540, Math.floor(window.innerHeight * scale)));
     };
     const onResize = () => {
       resize();
+      if (!isPlaying && !(typeof document !== 'undefined' && document.hidden)) {
+        lastDraw = 0;
+        if (!rafId) rafId = requestAnimationFrame(render);
+      }
     };
 
     resize();
@@ -604,8 +608,8 @@ export function BackdropCanvas({
         rafId = 0;
         return;
       }
-      const minFrameMs = optimized ? 42 : isPlaying ? 32 : 66;
-      if (ts - lastDraw < minFrameMs) {
+      const minFrameMs = optimized ? 48 : 36;
+      if (isPlaying && lastDraw > 0 && ts - lastDraw < minFrameMs) {
         rafId = requestAnimationFrame(render);
         return;
       }
@@ -671,6 +675,12 @@ export function BackdropCanvas({
       ctx.fillStyle = vig;
       ctx.fillRect(0, 0, w, h);
 
+      // When paused/idle, hold the rendered ambient frame at 0% CPU/GPU instead of spinning RAF continuously
+      if (!isPlaying) {
+        rafId = 0;
+        return;
+      }
+
       rafId = requestAnimationFrame(render);
     };
 
@@ -699,13 +709,13 @@ export function BackdropCanvas({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-      {/* Blurred moving album art echo */}
-      {Boolean(track.coverUrl) && (
+      {/* Blurred moving album art echo (unmounted while covered by video wallpaper to avoid wasted GPU blur layer) */}
+      {!paused && Boolean(track.coverUrl) && (
         <img
           src={track.coverUrl}
           alt=""
           aria-hidden="true"
-          className={`absolute inset-0 h-full w-full object-cover opacity-22 blur-[70px] scale-125 transition-all duration-1000 ${
+          className={`absolute inset-0 h-full w-full object-cover opacity-22 blur-[36px] scale-125 transition-all duration-1000 ${
             isPlaying ? 'scale-[1.28]' : 'scale-120 opacity-14'
           }`}
         />

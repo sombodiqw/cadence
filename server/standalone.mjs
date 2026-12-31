@@ -1723,22 +1723,24 @@ async function handleApi(req, parsed, res, hub, activePort, stateDir) {
 
     try {
       let stream = await resolveYouTubeStreams(videoId);
-      if (!stream.videoUrl) {
+      let targetVideoUrl = stream.videoLiteUrl || stream.videoUrl;
+      if (!targetVideoUrl) {
         sendJson(res, 404, { error: 'Direct video stream unavailable' });
         return;
       }
-      const ok = await proxyMediaRange(req, res, stream.videoUrl, stream.videoMime || 'video/mp4', {
+      const ok = await proxyMediaRange(req, res, targetVideoUrl, stream.videoMime || 'video/mp4', {
         returnFalseOnUpstreamError: true,
       });
       if (ok || res.headersSent) return;
 
       invalidateCachedStream(videoId);
       stream = await resolveYouTubeStreams(videoId, { bypassCache: true });
-      if (!stream.videoUrl) {
+      targetVideoUrl = stream.videoLiteUrl || stream.videoUrl;
+      if (!targetVideoUrl) {
         sendJson(res, 404, { error: 'Direct video stream unavailable' });
         return;
       }
-      await proxyMediaRange(req, res, stream.videoUrl, stream.videoMime || 'video/mp4');
+      await proxyMediaRange(req, res, targetVideoUrl, stream.videoMime || 'video/mp4');
     } catch (err) {
       if (!res.headersSent) {
         sendJson(res, 502, { error: err?.message || 'Video stream error' });

@@ -39,6 +39,7 @@ contextBridge.exposeInMainWorld('cadenceDesktop', {
   ytAudioSetVolume: (volume, muted) => ipcRenderer.invoke('yt-audio:setVolume', { volume, muted }),
   ytAudioSetDsp: (patch) => ipcRenderer.invoke('yt-audio:setDsp', patch),
   onFullscreenChange: (cb) => subscribe('desktop:fullscreen-changed', cb),
+  onWindowVisibility: (cb) => subscribe('desktop:window-visibility', cb),
   onMediaKey: (cb) => subscribe('desktop:media-key', cb),
   onSettingsChange: (cb) => subscribe('desktop:settings-changed', cb),
   onYtAudioState: (cb) => subscribe('desktop:yt-audio-state', cb),

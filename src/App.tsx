@@ -295,7 +295,13 @@ export function App() {
     googleOAuthBuiltIn?: boolean;
   }>({});
   const [ytAudioFallbackId, setYtAudioFallbackId] = useState<string | null>(null);
+  const [directAudioFailedId, setDirectAudioFailedId] = useState<string | null>(null);
+  const directAudioFailedIdRef = useRef<string | null>(null);
+  directAudioFailedIdRef.current = directAudioFailedId;
   const [desktopYtFailedId, setDesktopYtFailedId] = useState<string | null>(null);
+  const desktopYtFailedIdRef = useRef<string | null>(null);
+  desktopYtFailedIdRef.current = desktopYtFailedId;
+  const [windowHidden, setWindowHidden] = useState(false);
   const [failedVideoIds, setFailedVideoIds] = useState<Record<string, boolean>>({});
   const failedVideoIdsRef = useRef(failedVideoIds);
   failedVideoIdsRef.current = failedVideoIds;
@@ -374,14 +380,17 @@ export function App() {
   }, [tracks, activeId]);
 
   const activeTrack: Track = activeIndex >= 0 ? tracks[activeIndex] : IDLE_TRACK;
-  // In Electron Desktop, YouTube tracks play natively at FULL LENGTH through the hidden YouTube audio+DSP engine
-  // (zero video embed needed, full 10-band EQ + Preamp + Reverb/Echo/8D + real 60fps FFT spectrum!).
-  // In standalone browser mode, /api/audio-stream + YouTubeStage fallback handles playback.
+  // Direct-first audio on Desktop & Web: use lightweight HTML5 <audio> + Web Audio 10-band EQ/DSP (/api/audio-stream)
+  // with automatic seamless fallback to Electron's hidden YouTube audio engine (and then YouTubeStage) if a stream fails.
   const usingYtAudioFallback = Boolean(
     ytAudioFallbackId && activeTrack.youtubeVideoId && ytAudioFallbackId === activeTrack.youtubeVideoId,
   );
   const usingDesktopYtAudio = Boolean(
-    isDesktop && activeTrack.youtubeVideoId && !usingYtAudioFallback && desktopYtFailedId !== activeTrack.youtubeVideoId,
+    isDesktop &&
+      activeTrack.youtubeVideoId &&
+      directAudioFailedId === activeTrack.youtubeVideoId &&
+      !usingYtAudioFallback &&
+      desktopYtFailedId !== activeTrack.youtubeVideoId,
   );
   const activeTrackRef = useRef(activeTrack);
   activeTrackRef.current = activeTrack;
@@ -392,13 +401,6 @@ export function App() {
 
   const startTrackPlayback = useCallback(
     (track: Track, startSec: number, autoPlay: boolean) => {
-      if (isDesktop && track.youtubeVideoId) {
-        audioEngine.stop();
-        ytStageRef.current?.pause();
-        loadedDesktopYtIdRef.current = track.youtubeVideoId;
-        void desktopBridge.ytAudioLoad(track.youtubeVideoId, startSec, autoPlay);
-        return true;
-      }
       if (isDesktop) {
         loadedDesktopYtIdRef.current = null;
         void desktopBridge.ytAudioStop();
@@ -473,12 +475,10 @@ export function App() {
                   : t,
               ),
             );
-            if (!isDesktop) {
-              void fetch(`/api/stream?videoId=${encodeURIComponent(ytId)}`, { signal: ctrl.signal }).catch(() => {});
-            }
+            void fetch(`/api/stream?videoId=${encodeURIComponent(ytId)}`, { signal: ctrl.signal }).catch(() => {});
           })
           .catch(() => {});
-      } else if (!isDesktop && nextTrack.youtubeVideoId) {
+      } else if (nextTrack.youtubeVideoId) {
         void fetch(`/api/stream?videoId=${encodeURIComponent(nextTrack.youtubeVideoId)}`, {
           signal: ctrl.signal,
         }).catch(() => {});
@@ -761,10 +761,12 @@ export function App() {
 
     const unsubFs = desktopBridge.onFullscreenChange((fs) => setIsFullscreen(fs));
     const unsubSettings = desktopBridge.onSettingsChange((ds) => setDesktopSettings(ds));
+    const unsubVisibility = desktopBridge.onWindowVisibility((visible) => setWindowHidden(!visible));
     return () => {
       cancelled = true;
       unsubFs();
       unsubSettings();
+      unsubVisibility();
     };
   }, [isRemoteMode]);
 
@@ -842,10 +844,10 @@ export function App() {
       if (cur.youtubeVideoId === ev.videoId) {
         loadedDesktopYtIdRef.current = null;
         void desktopBridge.ytAudioStop();
-        setDesktopYtFailedId(ev.videoId);
-        // Fallback cleanly to /api/audio-stream (sole active audio backend)
         audioEngine.setExternalTelemetry(null);
-        audioEngine.loadTrack(toAudioPlayableTrack(cur), currentTimeRef.current, true);
+        setDesktopYtFailedId(ev.videoId);
+        // Fall back to YouTubeStage as final backup if hidden Electron YouTube audio also fails
+        setYtAudioFallbackId(ev.videoId);
       }
     });
     return () => {
@@ -876,6 +878,18 @@ export function App() {
       if (usingDesktopYtAudioRef.current) return;
       const cur = activeTrackRef.current;
       if (cur.youtubeVideoId && !usingYtAudioFallbackRef.current) {
+        // On Desktop, try Electron's signed-in YouTube audio engine before falling back to YouTubeStage
+        if (
+          desktopBridge.isElectron &&
+          directAudioFailedIdRef.current !== cur.youtubeVideoId &&
+          desktopYtFailedIdRef.current !== cur.youtubeVideoId
+        ) {
+          audioEngine.stop();
+          setDirectAudioFailedId(cur.youtubeVideoId);
+          loadedDesktopYtIdRef.current = cur.youtubeVideoId;
+          void desktopBridge.ytAudioLoad(cur.youtubeVideoId, currentTimeRef.current, true);
+          return;
+        }
         // Automatic last-resort fallback to YouTube player only after stopping all other engines
         audioEngine.stop();
         if (desktopBridge.isElectron) {
@@ -888,7 +902,7 @@ export function App() {
       setIsPlaying(false);
       showToast(msg);
     });
-    if (hasTracks && activeTrack.id !== IDLE_TRACK.id && !(isDesktop && activeTrack.youtubeVideoId)) {
+    if (hasTracks && activeTrack.id !== IDLE_TRACK.id) {
       const playable = toAudioPlayableTrack(activeTrack);
       if (playable.audioUrl || playable.synth) {
         audioEngine.loadTrack(playable, settings.startAt15s ? 15 : 0, false);
@@ -1458,19 +1472,22 @@ export function App() {
 
   useEffect(() => {
     if (!isPlaying || usingDesktopYtAudio) return;
+    const needFastTicks = settings.lyricsEnabled || lyricsFullscreen || settings.skin === 'lyric-stage';
+    const intervalMs = needFastTicks ? 250 : 500;
+    const thresholdSec = needFastTicks ? 0.2 : 0.45;
     const id = window.setInterval(() => {
       const nextTime =
         usingYtAudioFallback && ytStageRef.current
           ? ytStageRef.current.getCurrentTime()
           : audioEngine.getCurrentTime();
       currentTimeRef.current = nextTime;
-      if (Math.abs(nextTime - lastUiTimeRef.current) >= 0.2 || nextTime < lastUiTimeRef.current) {
+      if (Math.abs(nextTime - lastUiTimeRef.current) >= thresholdSec || nextTime < lastUiTimeRef.current) {
         lastUiTimeRef.current = nextTime;
         setCurrentTime(nextTime);
       }
-    }, 250);
+    }, intervalMs);
     return () => window.clearInterval(id);
-  }, [isPlaying, usingYtAudioFallback, usingDesktopYtAudio]);
+  }, [isPlaying, usingYtAudioFallback, usingDesktopYtAudio, settings.lyricsEnabled, lyricsFullscreen, settings.skin]);
 
   const resolveAndPlayTrack = useCallback(
     (track: Track, options?: { autoPlay?: boolean; toastText?: string }) => {
@@ -1487,6 +1504,7 @@ export function App() {
         loadedDesktopYtIdRef.current = null;
       }
       setDesktopYtFailedId(null);
+      setDirectAudioFailedId(null);
       setIsPlaying(false);
       showToast(options?.toastText ?? `Finding full video for "${track.title}"…`);
 
@@ -1542,6 +1560,7 @@ export function App() {
             }
             if (activeIdRef.current === track.id) {
               setYtAudioFallbackId(null);
+              setDirectAudioFailedId(null);
               setDesktopYtFailedId(null);
               setVideoPinnedManual(false);
               const resolvedTrack: Track = {
@@ -1587,6 +1606,7 @@ export function App() {
       activeIdRef.current = id;
       setActiveId(id);
       setYtAudioFallbackId(null);
+      setDirectAudioFailedId(null);
       setDesktopYtFailedId(null);
       const startSec = settings.startAt15s && nextTrack.durationSec > 45 ? 15 : 0;
       lastUiTimeRef.current = startSec;
@@ -1893,6 +1913,7 @@ export function App() {
         activeIdRef.current = track.id;
         setActiveId(track.id);
         setYtAudioFallbackId(null);
+        setDirectAudioFailedId(null);
         setDesktopYtFailedId(null);
         setCurrentTime(0);
         if (startTrackPlayback(track, 0, true)) {
@@ -1936,6 +1957,7 @@ export function App() {
       activeIdRef.current = first.id;
       setActiveId(first.id);
       setYtAudioFallbackId(null);
+      setDirectAudioFailedId(null);
       setDesktopYtFailedId(null);
       setCurrentTime(0);
       setArtistProfileTarget(null);
@@ -2020,6 +2042,7 @@ export function App() {
       activeIdRef.current = id;
       setActiveId(id);
       setYtAudioFallbackId(null);
+      setDirectAudioFailedId(null);
       setDesktopYtFailedId(null);
       setCurrentTime(0);
       if (startTrackPlayback(newTrack, 0, true)) {
@@ -2117,6 +2140,7 @@ export function App() {
       activeIdRef.current = first.id;
       setActiveId(first.id);
       setYtAudioFallbackId(null);
+      setDirectAudioFailedId(null);
       setDesktopYtFailedId(null);
       setCurrentTime(0);
       if (startTrackPlayback(first, 0, true)) {
@@ -2562,11 +2586,11 @@ export function App() {
     return audioEngine.getMetrics();
   }, [usingYtAudioFallback, isPlaying]);
 
-  // Direct HTML5 <video> stream (local files, iTunes previews, or browser-mode YouTube stream).
-  // In Electron Desktop, YouTube wallpapers route straight to <ElectronYouTubeWallpaper> so official VEVO/label videos play immediately without /api/video-stream 403s or 101/150 embed blocks.
+  // Direct HTML5 <video> stream (local files, iTunes previews, and YouTube /api/video-stream on both Desktop & Web).
+  // Uses zero extra Chromium processes and unlocks live pixel-sampled Ambilight + all 5 Video Motion FX.
+  // If direct stream ever fails, ytWallpaperVideoId automatically falls back to <ElectronYouTubeWallpaper> (Desktop) or YouTubeStage (Web).
   const directBackdropVideo: VideoWallpaperItem | null = useMemo(() => {
     if (!settings.videoEnabled || settings.alwaysUseFallbackScene || !activeVideo) return null;
-    if (isDesktop && activeVideo.youtubeVideoId && activeVideo.source !== 'local') return null;
     if (failedVideoIds[activeVideo.id]) return null;
     if (activeVideo.videoUrl) return activeVideo;
     if (activeVideo.youtubeVideoId) {
@@ -2576,7 +2600,7 @@ export function App() {
       };
     }
     return null;
-  }, [isDesktop, settings.videoEnabled, settings.alwaysUseFallbackScene, activeVideo, failedVideoIds]);
+  }, [settings.videoEnabled, settings.alwaysUseFallbackScene, activeVideo, failedVideoIds]);
 
   const isStaticVideoHint = useMemo(() => {
     const albumOrTitle = `${activeTrack.album} ${activeTrack.title} ${activeVideo?.title ?? ''}`.toLowerCase();
@@ -2608,22 +2632,16 @@ export function App() {
     }
   }, [activeVideo, matchedVideos, videoPinnedManual, showToast]);
 
-  // Engage muted YouTube wallpaper player:
-  // - In Electron Desktop: ALWAYS use <ElectronYouTubeWallpaper> directly for YouTube videos (plays official VEVO/label videos natively).
-  // - In Browser mode: engage muted YouTube iframe fallback when direct /api/video-stream fails.
+  // Engage muted YouTube wallpaper fallback only when direct /api/video-stream fails
   const ytWallpaperVideoId = useMemo(() => {
     if (usingYtAudioFallback) return null;
     if (!settings.videoEnabled || settings.alwaysUseFallbackScene || !activeVideo?.youtubeVideoId) {
       return null;
     }
-    if (isDesktop) {
-      return activeVideo.youtubeVideoId;
-    }
     if (!failedVideoIds[activeVideo.id]) return null;
     if (failedYtWallpaperIds[activeVideo.id]) return null;
     return activeVideo.youtubeVideoId;
   }, [
-    isDesktop,
     usingYtAudioFallback,
     settings.videoEnabled,
     settings.alwaysUseFallbackScene,
@@ -2669,11 +2687,11 @@ export function App() {
   const getVideoPalette = useCallback(() => {
     if (!settings.edgeSyncToVideo || !settings.videoEnabled || settings.alwaysUseFallbackScene) return null;
 
-    // 1. Direct HTML5 <video> element (local MP4/WebM or /api/video-stream): sample real live video pixels at ~10 FPS
+    // 1. Direct HTML5 <video> element (local MP4/WebM or /api/video-stream): sample live video pixels at ~3.5 Hz (smoothly blended by EdgeLightCanvas)
     const videoEl = liveVideoElRef.current;
     if (videoEl && !activeYouTubeId && !videoEl.paused && videoEl.crossOrigin === 'anonymous') {
       const now = performance.now();
-      if (now - liveVideoSampleRef.current.ts > 95) {
+      if (now - liveVideoSampleRef.current.ts > 280) {
         if (!liveVideoCanvasRef.current && typeof document !== 'undefined') {
           liveVideoCanvasRef.current = document.createElement('canvas');
         }
@@ -3328,12 +3346,12 @@ export function App() {
         fallbackScene={settings.fallbackScene}
         isPlaying={isPlaying}
         optimized={settings.optimizedMode}
-        paused={videoWallpaperCovering && settings.videoEnabled && !settings.alwaysUseFallbackScene}
+        paused={windowHidden || (videoWallpaperCovering && settings.videoEnabled && !settings.alwaysUseFallbackScene)}
         getMetrics={getMetrics}
       />
 
-      {/* Desktop Electron muted YouTube watch <webview> — plays official VEVO/label clips without embed 101/150 blocks */}
-      {useElectronYtWallpaper && ytWallpaperVideoId && (
+      {/* Desktop Electron muted YouTube watch <webview> fallback (auto-unmounts when hidden to tray) */}
+      {useElectronYtWallpaper && ytWallpaperVideoId && !windowHidden && (
         <ElectronYouTubeWallpaper
           videoId={ytWallpaperVideoId}
           visible={ytVideoVisible}
@@ -3425,6 +3443,7 @@ export function App() {
           enabled={settings.videoEnabled && !settings.alwaysUseFallbackScene}
           isPlaying={isPlaying}
           pauseOnAudioPause={settings.videoPauseOnAudioPause}
+          windowHidden={windowHidden}
           dim={settings.videoDim}
           blurPx={settings.videoBlur}
           syncTimeSec={
@@ -3466,6 +3485,7 @@ export function App() {
         previewActive={settingsOpen && settingsFocus === 'glow'}
         standbyCalm={standbyActive || (settingsOpen && settingsFocus === 'standby')}
         optimized={settings.optimizedMode}
+        windowHidden={windowHidden}
         getMetrics={getMetrics}
         getVideoPalette={getVideoPalette}
       />
@@ -4192,7 +4212,7 @@ export function App() {
                       style={{ backgroundColor: `${accentHex}28`, color: accentHex }}
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                     >
-                      v1.2.1
+                      v2.1.2
                     </span>
                   </h2>
                   <p className="text-[11px] text-white/55">Ambient Desktop Music Player · Community Edition</p>

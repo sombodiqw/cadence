@@ -47,17 +47,18 @@ export function StandbyScreen({
     ? Math.min(settings.clockOpacity, 0.62)
     : settings.clockOpacity;
 
+  // Unmount completely when inactive so backdrop-blur-xl and infinite .standby-orb animation burn 0% GPU/CPU
+  if (!active) return null;
+
   return (
     <div
       role="region"
       aria-label="Standby screen"
-      aria-hidden={!active}
       onClick={interactive ? onWake : undefined}
-      className={`fixed inset-0 z-[35] flex items-center justify-center transition-all duration-500 ease-out select-none ${backdropClass} ${
-        active ? 'opacity-100 scale-100' : 'opacity-0 scale-[1.02] pointer-events-none'
-      } ${interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'} ${
-        previewMode ? 'md:pr-[404px]' : ''
-      }`}
+      style={{ animation: 'cadenceFadeIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both' }}
+      className={`fixed inset-0 z-[35] flex items-center justify-center select-none ${backdropClass} ${
+        interactive ? 'pointer-events-auto cursor-pointer' : 'pointer-events-none'
+      } ${previewMode ? 'md:pr-[404px]' : ''}`}
     >
       {/* Subtle ambient glow behind clock style */}
       {isClock && (
