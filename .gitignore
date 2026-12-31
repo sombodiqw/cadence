@@ -2,6 +2,7 @@ node_modules/
 dist/
 release/
 replica/
+native/target/
 android-app/build/
 android-app/.build/
 android-app/*.keystore
