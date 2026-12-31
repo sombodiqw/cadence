@@ -3,7 +3,7 @@
   "description": "Standalone web music player with Liquid Glass themes, beat-reactive edge lights, live video wallpapers, synced lyrics, universal search, and 10-band EQ.",
   "license": "MIT",
   "private": true,
-  "version": "2.1.3",
+  "version": "2.2.0",
   "type": "module",
   "main": "electron/main.mjs",
   "scripts": {
@@ -17,6 +17,8 @@
     "desktop": "npm run build && npm run icon:gen && electron .",
     "local:update": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/update-local.ps1",
     "dist:win": "npm run build && npm run icon:gen && electron-builder --win nsis --publish never",
+    "tauri:stage-node": "node scripts/stage-node-runtime.mjs",
+    "tauri:build": "npm run build && npm run icon:gen && npm run tauri:stage-node && tauri build --bundles nsis",
     "replica:check": "node scripts/replica-check.mjs",
     "release": "npm run build && npm test && npm run replica:check"
   },
@@ -64,6 +66,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
+    "@tauri-apps/cli": "^2.13.1",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.5.0",

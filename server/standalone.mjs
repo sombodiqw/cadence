@@ -2408,10 +2408,10 @@ function startUdpDiscoveryBeacon(activePort) {
 export function startCadenceServer(options = {}) {
   const port = options.port ?? PORT;
   const host = options.host ?? HOST;
-  const distDir = path.resolve(options.distDir ?? DIST_DIR);
+  const distDir = path.resolve(options.distDir ?? process.env.CADENCE_DIST_DIR ?? DIST_DIR);
   const indexHtml = path.join(distDir, 'index.html');
   const silent = Boolean(options.silent);
-  const stateDir = resolveStateDir(options.stateDir);
+  const stateDir = resolveStateDir(options.stateDir ?? process.env.CADENCE_STATE_DIR);
   const hub = createRemoteHub();
 
   const server = http.createServer(async (req, res) => {
@@ -2479,8 +2479,22 @@ export function startCadenceServer(options = {}) {
 }
 
 const isDirectEntry =
-  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  process.argv[1] &&
+  path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
 
 if (isDirectEntry) {
-  void startCadenceServer();
+  const launch = async () => {
+    try {
+      const handle = await startCadenceServer();
+      console.log(`CADENCE_READY_PORT=${handle.port}`);
+    } catch (err) {
+      if (err && err.code === 'EADDRINUSE') {
+        const handle = await startCadenceServer({ port: 0 });
+        console.log(`CADENCE_READY_PORT=${handle.port}`);
+      } else {
+        throw err;
+      }
+    }
+  };
+  void launch();
 }

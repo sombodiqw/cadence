@@ -481,7 +481,7 @@ export async function proxyMediaRange(
     Accept: '*/*',
   };
 
-  const GOOGLEVIDEO_CHUNK_BYTES = 2 * 1024 * 1024;
+  const GOOGLEVIDEO_CHUNK_BYTES = 1024 * 1024;
   const rangeHeader =
     typeof req.headers?.range === 'string' && req.headers.range.trim()
       ? req.headers.range.trim()

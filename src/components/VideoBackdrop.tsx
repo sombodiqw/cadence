@@ -198,9 +198,9 @@ export function VideoBackdrop({
     }
   }, [enabled, video, failed, loaded, syncTimeSec]);
 
-  // Load/stall watchdog: if video doesn't reach canPlay within 8s, fail cleanly so fallback scene shows
+  // Load/stall watchdog: if video doesn't reach canPlay within 8s while visible & active, fail cleanly
   useEffect(() => {
-    const resting = pauseOnAudioPause && !isPlaying;
+    const resting = windowHidden || (pauseOnAudioPause && !isPlaying);
     if (!enabled || !video?.videoUrl || failed || loaded || resting) return;
     const timer = window.setTimeout(() => {
       const el = videoRef.current;
@@ -210,11 +210,11 @@ export function VideoBackdrop({
     }, 8000);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, video?.videoUrl, failed, loaded, isPlaying, pauseOnAudioPause]);
+  }, [enabled, video?.videoUrl, failed, loaded, isPlaying, pauseOnAudioPause, windowHidden]);
 
   // Automatic Basic/Static Video Detection (16x9 pixel delta check every 1.4s when videoFxMode === 'auto')
   useEffect(() => {
-    const resting = pauseOnAudioPause && !isPlaying;
+    const resting = windowHidden || (pauseOnAudioPause && !isPlaying);
     if (!enabled || !video?.videoUrl || failed || !loaded || resting || videoFxMode !== 'auto') {
       return;
     }

@@ -878,9 +878,9 @@ export function App() {
       if (usingDesktopYtAudioRef.current) return;
       const cur = activeTrackRef.current;
       if (cur.youtubeVideoId && !usingYtAudioFallbackRef.current) {
-        // On Desktop, try Electron's signed-in YouTube audio engine before falling back to YouTubeStage
+        // On Electron Desktop, try hidden signed-in YouTube audio engine before falling back to YouTubeStage
         if (
-          desktopBridge.isElectron &&
+          desktopBridge.hasYtAudioEngine &&
           directAudioFailedIdRef.current !== cur.youtubeVideoId &&
           desktopYtFailedIdRef.current !== cur.youtubeVideoId
         ) {
@@ -2632,9 +2632,10 @@ export function App() {
     }
   }, [activeVideo, matchedVideos, videoPinnedManual, showToast]);
 
-  // Engage muted YouTube wallpaper fallback only when direct /api/video-stream fails
+  // Engage muted YouTube wallpaper fallback only when direct /api/video-stream fails (and not paused/hidden)
   const ytWallpaperVideoId = useMemo(() => {
-    if (usingYtAudioFallback) return null;
+    if (usingYtAudioFallback || windowHidden) return null;
+    if (settings.videoPauseOnAudioPause && !isPlaying) return null;
     if (!settings.videoEnabled || settings.alwaysUseFallbackScene || !activeVideo?.youtubeVideoId) {
       return null;
     }
@@ -2643,6 +2644,9 @@ export function App() {
     return activeVideo.youtubeVideoId;
   }, [
     usingYtAudioFallback,
+    windowHidden,
+    settings.videoPauseOnAudioPause,
+    isPlaying,
     settings.videoEnabled,
     settings.alwaysUseFallbackScene,
     activeVideo,
@@ -2652,8 +2656,8 @@ export function App() {
 
   const activeYouTubeId = usingYtAudioFallback ? ytAudioFallbackId : ytWallpaperVideoId;
   const ytStageMode: 'track' | 'wallpaper' = usingYtAudioFallback ? 'track' : 'wallpaper';
-  // In Electron Desktop, official YouTube clips (even embed-restricted VEVO/label videos) play muted via <webview>
-  const useElectronYtWallpaper = Boolean(isDesktop && !usingYtAudioFallback && ytWallpaperVideoId);
+  // In Electron Desktop, official YouTube clips can fall back to muted <webview>; Tauri/WebView2 uses direct stream / YouTubeStage
+  const useElectronYtWallpaper = Boolean(desktopBridge.hasYtAudioEngine && !usingYtAudioFallback && ytWallpaperVideoId);
   const ytVideoVisible =
     Boolean(activeYouTubeId) &&
     settings.videoEnabled &&
@@ -4212,7 +4216,7 @@ export function App() {
                       style={{ backgroundColor: `${accentHex}28`, color: accentHex }}
                       className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
                     >
-                      v2.1.3
+                      v2.2.0
                     </span>
                   </h2>
                   <p className="text-[11px] text-white/55">Ambient Desktop Music Player · Community Edition</p>

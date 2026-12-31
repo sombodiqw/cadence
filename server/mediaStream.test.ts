@@ -317,8 +317,8 @@ describe('proxyMediaRange', () => {
       expect(await exactRes.text()).toBe('ABCD');
 
       expect(seenRanges).toEqual([
-        'bytes=0-2097151',
-        'bytes=0-2097151',
+        'bytes=0-1048575',
+        'bytes=0-1048575',
         'bytes=1024-2047',
       ]);
     } finally {

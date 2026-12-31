@@ -31,6 +31,8 @@ export interface DesktopYtAudioStateEvent {
 
 export interface CadenceDesktopAPI {
   isElectron: true;
+  isTauri?: boolean;
+  hasYtAudioEngine?: boolean;
   getSettings: () => Promise<DesktopWindowSettings>;
   updateSettings: (patch: Partial<DesktopWindowSettings>) => Promise<DesktopWindowSettings>;
   isFullscreen: () => Promise<boolean>;
@@ -71,6 +73,12 @@ function getNativeBridge(): CadenceDesktopAPI | null {
 
 export function isDesktopApp(): boolean {
   return getNativeBridge() !== null;
+}
+
+export function hasDesktopYtAudioEngine(): boolean {
+  const native = getNativeBridge();
+  if (!native) return false;
+  return native.hasYtAudioEngine !== false;
 }
 
 export async function getDesktopSettings(): Promise<DesktopWindowSettings> {
@@ -285,6 +293,9 @@ export function setZoomFactor(factor: number): number {
 export const desktopBridge = {
   get isElectron() {
     return isDesktopApp();
+  },
+  get hasYtAudioEngine() {
+    return hasDesktopYtAudioEngine();
   },
   getSettings: getDesktopSettings,
   updateSettings: updateDesktopSettings,

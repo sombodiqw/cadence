@@ -2,6 +2,18 @@
 
 All notable changes to Cadence are documented in this file.
 
+## [2.2.0] - 2026-12-31
+
+### Added & Changed
+
+- **Tauri v2 + Windows WebView2 Desktop Edition (`src-tauri/`)**:
+  - Replaced the 251 MB Electron binary with a **4.4 MB native Rust Tauri v2 host** rendering the **exact same React + Tailwind + Liquid Glass frontend** via Windows 11's built-in Microsoft Edge WebView2 runtime — preserving 100% of all 11 skins, 6 themes, 22 edge lights, live video wallpapers, 10-band EQ + DSP FX, synced lyrics, search, artist profiles, Flow Smart Shuffle, OAuth/account sync, and LAN/Android remote.
+  - Native Win32 desktop integrations with zero extra plugin bloat: System Tray media menu, global hardware media keys (`RegisterHotKey`), Launch at Windows Startup (`HKCU\...\Run\Cadence`), Start Minimized (`--minimized`), Minimize to Tray on Close, Always on Top, Prevent Display Sleep while playing (`SetThreadExecutionState`), saved window bounds, `F11` fullscreen, native WebView2 zoom (`set_zoom`), and single-instance lock.
+  - Shared `%APPDATA%\cadence-player\` state & `http://127.0.0.1:4173` origin so existing settings, playlists, and auth tokens migrate seamlessly.
+  - **Self-contained NSIS Installer shrunk 4.6×**: `Cadence_2.2.0_x64-setup.exe` is **25.55 MB** (down from 119.02 MB Electron).
+  - **3× Lower Active Playback CPU**: Measured **50.0% of 1 core (~3% total CPU)** during active YouTube playback + video + Edge Lights + EQ (down from 147.2% of 1 core on Electron v2.1.3), and **115.6–189.6 MB** idle RAM (1–5% of 1 core).
+- **Fixed Hidden Video Watchdog & Paused Fallback Mounting**: Prevented `VideoBackdrop` from triggering its 8s stall fallback while minimized/hidden in tray, and skipped mounting fallback `<YouTubeStage>` wallpaper iframes while paused or hidden.
+
 ## [2.1.3] - 2026-12-31
 
 ### Fixed
